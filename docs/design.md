@@ -24,3 +24,11 @@
 `internal/fakebackend` provides a deterministic OpenAI-compatible HTTP handler shared by `cmd/fakebackend` and integration tests, supporting configurable TTFT, inter-token delay, token count, and seeded error injection.
 
 `internal/server` exposes `POST /v1/chat/completions`. For each request it assigns or preserves `X-Request-ID`, caps the request body via `http.MaxBytesReader`, derives a timeout context from the incoming request context, forwards non-hop-by-hop headers upstream, and copies upstream bytes back while flushing after every chunk for SSE responses.
+
+## Current Milestone (M2)
+
+`internal/queue` implements a lock-protected `Limiter` backed by a `container/heap` max-priority queue with monotonic sequence numbers for FIFO tie-breaking. It requires no background goroutines.
+
+When an in-flight slot is released, ownership transfers directly to the highest-priority waiter before new arrivals can acquire it, preventing barging. If a waiter's context or wait deadline fires concurrently with a grant, the waiter checks its `ready` channel under lock so slots are never leaked.
+
+`internal/server` acquires a slot after body validation and before dispatching upstream, mapping `ErrQueueFull` to `429` with `Retry-After` and `ErrQueueTimeout` to `503`. The slot is held for the entire lifetime of the response stream and released on return.
