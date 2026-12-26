@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/samtewari/inference-gateway/internal/fakebackend"
+	"github.com/samtewari/inference-gateway/internal/queue"
 )
 
 func TestProxyValidationAndRouting(t *testing.T) {
@@ -238,5 +239,87 @@ func TestRequestIDContextHelpers(t *testing.T) {
 	id := generateRequestID()
 	if len(id) != 36 {
 		t.Fatalf("unexpected uuid length: %q", id)
+	}
+}
+
+func TestProxyAdmissionControlResponses(t *testing.T) {
+	block := make(chan struct{})
+	started := make(chan struct{}, 2)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		started <- struct{}{}
+		<-block
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	lim, err := queue.New(queue.Config{
+		MaxInFlight: 1,
+		MaxDepth:    1,
+		WaitTimeout: 60 * time.Millisecond,
+		RetryAfter:  2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("queue.New: %v", err)
+	}
+
+	gw, err := New(Config{
+		UpstreamURL: upstream.URL,
+		Limiter:     lim,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	srv := httptest.NewServer(gw)
+	defer srv.Close()
+
+	firstDone := make(chan int, 1)
+	go func() {
+		resp, err := http.Post(srv.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{}`))
+		if err != nil {
+			firstDone <- 0
+			return
+		}
+		resp.Body.Close()
+		firstDone <- resp.StatusCode
+	}()
+	<-started
+
+	timeoutDone := make(chan int, 1)
+	go func() {
+		resp, err := http.Post(srv.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{}`))
+		if err != nil {
+			timeoutDone <- 0
+			return
+		}
+		resp.Body.Close()
+		timeoutDone <- resp.StatusCode
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for lim.Stats().QueueDepth < 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+
+	fullResp, err := http.Post(srv.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("full request: %v", err)
+	}
+	fullResp.Body.Close()
+	if fullResp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("full status = %d, want 429", fullResp.StatusCode)
+	}
+	if fullResp.Header.Get("Retry-After") != "2" {
+		t.Fatalf("Retry-After = %q, want 2", fullResp.Header.Get("Retry-After"))
+	}
+
+	if code := <-timeoutDone; code != http.StatusServiceUnavailable {
+		t.Fatalf("timeout status = %d, want 503", code)
+	}
+
+	close(block)
+	if code := <-firstDone; code != http.StatusOK {
+		t.Fatalf("first status = %d, want 200", code)
 	}
 }
