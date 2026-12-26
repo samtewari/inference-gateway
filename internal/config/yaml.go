@@ -141,9 +141,8 @@ func parseYAMLSeq(items []yamlItem, idx int, indent int) ([]any, int, error) {
 		}
 		entry := make(map[string]any)
 		entry[item.key] = unquoteYAML(item.value)
-		childIndent := indent + 2
 		if idx < len(items) && items[idx].indent > indent && !items[idx].isSeq {
-			childIndent = items[idx].indent
+			childIndent := items[idx].indent
 			sub, next, err := parseYAMLMap(items, idx, childIndent)
 			if err != nil {
 				return nil, 0, err

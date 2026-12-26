@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/samtewari/inference-gateway/internal/fakebackend"
+	"github.com/samtewari/inference-gateway/internal/health"
 	"github.com/samtewari/inference-gateway/internal/queue"
+	"github.com/samtewari/inference-gateway/internal/router"
 )
 
 func TestProxyValidationAndRouting(t *testing.T) {
@@ -321,5 +323,146 @@ func TestProxyAdmissionControlResponses(t *testing.T) {
 	close(block)
 	if code := <-firstDone; code != http.StatusOK {
 		t.Fatalf("first status = %d, want 200", code)
+	}
+}
+
+func TestProxyRetryBeforeFirstByteAndNoRetryAfterStreamStarts(t *testing.T) {
+	failing := fakebackend.New(fakebackend.Config{
+		FailFirst:   1,
+		ErrorStatus: http.StatusBadGateway,
+		TokenCount:  2,
+	})
+	failSrv := httptest.NewServer(failing)
+	defer failSrv.Close()
+
+	healthy := fakebackend.New(fakebackend.Config{TokenCount: 2})
+	healthySrv := httptest.NewServer(healthy)
+	defer healthySrv.Close()
+
+	pool, err := router.NewPool([]router.BackendConfig{
+		{Name: "b1", URL: failSrv.URL},
+		{Name: "b2", URL: healthySrv.URL},
+	}, health.BreakerConfig{FailureThreshold: 3, OpenDuration: time.Second}, 0.2)
+	if err != nil {
+		t.Fatalf("NewPool: %v", err)
+	}
+
+	gw, err := New(Config{
+		Pool: pool,
+		Retry: router.RetryConfig{
+			MaxAttempts: 2,
+			BaseBackoff: 5 * time.Millisecond,
+			MaxBackoff:  10 * time.Millisecond,
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"stream":true}`))
+	gw.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected retry to succeed on healthy backend, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "[DONE]") {
+		t.Fatalf("expected complete SSE stream")
+	}
+
+	midFail := fakebackend.New(fakebackend.Config{
+		TokenCount:      5,
+		DisconnectAfter: 2,
+	})
+	midSrv := httptest.NewServer(midFail)
+	defer midSrv.Close()
+
+	midPool, err := router.NewPool(
+		[]router.BackendConfig{{Name: "mid", URL: midSrv.URL}},
+		health.BreakerConfig{FailureThreshold: 1, OpenDuration: 5 * time.Second},
+		0.2,
+	)
+	if err != nil {
+		t.Fatalf("mid NewPool: %v", err)
+	}
+	midGW, err := New(Config{
+		Pool: midPool,
+		Retry: router.RetryConfig{
+			MaxAttempts: 3,
+			BaseBackoff: 5 * time.Millisecond,
+			MaxBackoff:  10 * time.Millisecond,
+		},
+	})
+	if err != nil {
+		t.Fatalf("mid New: %v", err)
+	}
+	midHTTP := httptest.NewServer(midGW)
+	defer midHTTP.Close()
+
+	resp, err := http.Post(midHTTP.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"stream":true}`))
+	if err != nil {
+		t.Fatalf("mid stream post: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	if midFail.RequestCount() != 1 {
+		t.Fatalf("expected no retry after stream started, got %d attempts", midFail.RequestCount())
+	}
+	if strings.Contains(string(body), "[DONE]") {
+		t.Fatalf("expected truncated stream")
+	}
+	if midPool.Backends()[0].State() != health.StateOpen {
+		t.Fatalf("expected breaker to open after mid-stream disconnect")
+	}
+}
+
+func TestProxyGracefulShutdownDrainsStream(t *testing.T) {
+	backend := httptest.NewServer(fakebackend.New(fakebackend.Config{
+		TTFT:            20 * time.Millisecond,
+		InterTokenDelay: 30 * time.Millisecond,
+		TokenCount:      4,
+	}))
+	defer backend.Close()
+
+	gwHandler, err := New(Config{UpstreamURL: backend.URL})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	srv := httptest.NewServer(gwHandler)
+	defer srv.Close()
+
+	respCh := make(chan string, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		resp, err := http.Post(srv.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"stream":true}`))
+		if err != nil {
+			errCh <- err
+			return
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		respCh <- string(b)
+	}()
+
+	time.Sleep(45 * time.Millisecond)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := srv.Config.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	select {
+	case err := <-errCh:
+		t.Fatalf("in-flight stream failed during shutdown: %v", err)
+	case body := <-respCh:
+		if !strings.Contains(body, "[DONE]") {
+			t.Fatalf("in-flight stream was truncated during shutdown: %s", body)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for stream drain")
 	}
 }

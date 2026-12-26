@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.4.0] - 2026-12-25
+
+### Added
+- `internal/health`: three-state circuit breaker with half-open probing and periodic active HTTP health checker.
+- `internal/router`: backend pool with least-outstanding-requests routing, latency EWMA tie-breaking, and full-jitter exponential backoff.
+- `internal/fakebackend`: `FailFirst`, `DisconnectAfter`, and `SetHealthStatus` failure injection hooks.
+- `internal/config`: `backends`, `health`, `retry`, and `ewma_alpha` YAML fields plus `GATEWAY_BACKENDS` override.
+- `internal/server`: pool routing, retries strictly prior to first streamed byte, passive failure tracking, and graceful stream drain tests.
+- `cmd/gateway`: active health checker lifecycle and graceful shutdown coordination.
+
 ## [v0.3.0] - 2026-12-25
 
 ### Added

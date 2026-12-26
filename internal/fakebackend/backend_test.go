@@ -144,3 +144,49 @@ func TestChatCompletionsCancellation(t *testing.T) {
 		t.Fatalf("expected context deadline error")
 	}
 }
+
+func TestFailFirstDisconnectAndHealthStatus(t *testing.T) {
+	fb := New(Config{
+		TokenCount:      5,
+		FailFirst:       1,
+		ErrorStatus:     http.StatusBadGateway,
+		DisconnectAfter: 2,
+	})
+	srv := httptest.NewServer(fb)
+	defer srv.Close()
+
+	fb.SetHealthStatus(http.StatusServiceUnavailable)
+	hResp, err := http.Get(srv.URL + "/health")
+	if err != nil {
+		t.Fatalf("GET /health: %v", err)
+	}
+	hResp.Body.Close()
+	if hResp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("health status = %d, want 503", hResp.StatusCode)
+	}
+
+	r1, err := http.Post(srv.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"stream":true}`))
+	if err != nil {
+		t.Fatalf("req1: %v", err)
+	}
+	r1.Body.Close()
+	if r1.StatusCode != http.StatusBadGateway {
+		t.Fatalf("req1 status = %d, want 502", r1.StatusCode)
+	}
+
+	r2, err := http.Post(srv.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"stream":true}`))
+	if err != nil {
+		t.Fatalf("req2: %v", err)
+	}
+	defer r2.Body.Close()
+	body, _ := io.ReadAll(r2.Body)
+	if strings.Contains(string(body), "[DONE]") {
+		t.Fatalf("expected mid-stream disconnect before [DONE], got: %s", body)
+	}
+	if count := strings.Count(string(body), "data: "); count != 2 {
+		t.Fatalf("expected 2 events before disconnect, got %d", count)
+	}
+	if fb.RequestCount() != 2 {
+		t.Fatalf("RequestCount = %d, want 2", fb.RequestCount())
+	}
+}

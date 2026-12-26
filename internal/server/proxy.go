@@ -7,12 +7,13 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/samtewari/inference-gateway/internal/health"
 	"github.com/samtewari/inference-gateway/internal/queue"
+	"github.com/samtewari/inference-gateway/internal/router"
 )
 
 const streamBufferSize = 4096
@@ -35,19 +36,29 @@ type Config struct {
 	RequestIDHeader     string
 	Transport           http.RoundTripper
 	Limiter             *queue.Limiter
+	Pool                *router.Pool
+	Retry               router.RetryConfig
 }
 
 type Server struct {
-	cfg      Config
-	upstream *url.URL
-	client   *http.Client
-	mux      *http.ServeMux
+	cfg    Config
+	pool   *router.Pool
+	client *http.Client
+	mux    *http.ServeMux
 }
 
 func New(cfg Config) (*Server, error) {
-	u, err := url.Parse(cfg.UpstreamURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, errors.New("invalid upstream URL")
+	pool := cfg.Pool
+	if pool == nil {
+		p, err := router.NewPool(
+			[]router.BackendConfig{{Name: "default", URL: cfg.UpstreamURL, HealthPath: "/health"}},
+			health.BreakerConfig{},
+			0.2,
+		)
+		if err != nil {
+			return nil, errors.New("invalid upstream URL")
+		}
+		pool = p
 	}
 	if cfg.MaxRequestBodyBytes <= 0 {
 		cfg.MaxRequestBodyBytes = 1 << 20
@@ -58,15 +69,18 @@ func New(cfg Config) (*Server, error) {
 	if cfg.RequestIDHeader == "" {
 		cfg.RequestIDHeader = "X-Request-ID"
 	}
+	if cfg.Retry.MaxAttempts <= 0 {
+		cfg.Retry = router.DefaultRetryConfig()
+	}
 	transport := cfg.Transport
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
 	s := &Server{
-		cfg:      cfg,
-		upstream: u,
-		client:   &http.Client{Transport: transport},
-		mux:      http.NewServeMux(),
+		cfg:    cfg,
+		pool:   pool,
+		client: &http.Client{Transport: transport},
+		mux:    http.NewServeMux(),
 	}
 	s.mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	return s, nil
@@ -125,14 +139,77 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		defer release()
 	}
 
-	target := *s.upstream
-	target.Path = singleJoiningSlash(s.upstream.Path, r.URL.Path)
+	tried := make(map[string]struct{})
+	lastStatus := http.StatusServiceUnavailable
+	lastMsg := "no healthy backend available"
+
+	for attempt := 0; attempt < s.cfg.Retry.MaxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
+				http.Error(w, "upstream timeout", http.StatusGatewayTimeout)
+			}
+			return
+		}
+		if attempt > 0 {
+			delay := router.BackoffDelay(attempt-1, s.cfg.Retry, nil)
+			if !router.SleepWithContext(ctx, delay) {
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
+					http.Error(w, "upstream timeout", http.StatusGatewayTimeout)
+				}
+				return
+			}
+		}
+
+		exclude := tried
+		if s.pool.Len() == 1 {
+			exclude = nil
+		}
+		sel, err := s.pool.Pick(exclude)
+		if err != nil {
+			if attempt == 0 {
+				http.Error(w, "no healthy backend available", http.StatusServiceUnavailable)
+				return
+			}
+			break
+		}
+		tried[sel.Backend.Name] = struct{}{}
+
+		wroteAny, status, msg, retryable := s.forwardAttempt(ctx, w, r, reqID, bodyBytes, sel)
+		if wroteAny {
+			return
+		}
+		if !retryable {
+			if status > 0 && r.Context().Err() == nil {
+				http.Error(w, msg, status)
+			}
+			return
+		}
+		lastStatus = status
+		lastMsg = msg
+	}
+
+	if r.Context().Err() == nil {
+		http.Error(w, lastMsg, lastStatus)
+	}
+}
+
+func (s *Server) forwardAttempt(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	reqID string,
+	bodyBytes []byte,
+	sel *router.Selection,
+) (bool, int, string, bool) {
+	start := time.Now()
+	target := *sel.Backend.URL
+	target.Path = singleJoiningSlash(sel.Backend.URL.Path, r.URL.Path)
 	target.RawQuery = r.URL.RawQuery
 
 	upReq, err := http.NewRequestWithContext(ctx, r.Method, target.String(), bytes.NewReader(bodyBytes))
 	if err != nil {
-		http.Error(w, "failed to build upstream request", http.StatusInternalServerError)
-		return
+		sel.ReleaseNeutral()
+		return false, http.StatusInternalServerError, "failed to build upstream request", false
 	}
 	copyHeaders(upReq.Header, r.Header)
 	upReq.Header.Set(s.cfg.RequestIDHeader, reqID)
@@ -142,17 +219,23 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := s.client.Do(upReq)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			http.Error(w, "upstream timeout", http.StatusGatewayTimeout)
-			return
-		}
 		if r.Context().Err() != nil {
-			return
+			sel.ReleaseNeutral()
+			return false, 0, "", false
 		}
-		http.Error(w, "upstream error", http.StatusBadGateway)
-		return
+		sel.RecordFailure()
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return false, http.StatusGatewayTimeout, "upstream timeout", false
+		}
+		return false, http.StatusBadGateway, "upstream error", true
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode >= http.StatusInternalServerError {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		sel.RecordFailure()
+		return false, resp.StatusCode, "upstream error", true
+	}
 
 	copyHeaders(w.Header(), resp.Header)
 	w.Header().Set(s.cfg.RequestIDHeader, reqID)
@@ -169,14 +252,22 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
-				return
+				sel.ReleaseNeutral()
+				return true, resp.StatusCode, "", false
 			}
 			if isSSE && flusher != nil {
 				flusher.Flush()
 			}
 		}
 		if readErr != nil {
-			return
+			if errors.Is(readErr, io.EOF) {
+				sel.RecordSuccess(time.Since(start))
+			} else if r.Context().Err() != nil {
+				sel.ReleaseNeutral()
+			} else {
+				sel.RecordFailure()
+			}
+			return true, resp.StatusCode, "", false
 		}
 	}
 }

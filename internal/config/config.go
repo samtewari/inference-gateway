@@ -9,6 +9,26 @@ import (
 	"time"
 )
 
+type BackendConfig struct {
+	Name       string
+	URL        string
+	HealthPath string
+}
+
+type HealthConfig struct {
+	CheckInterval     time.Duration
+	CheckTimeout      time.Duration
+	FailureThreshold  int
+	OpenDuration      time.Duration
+	HalfOpenMaxProbes int
+}
+
+type RetryConfig struct {
+	MaxAttempts int
+	BaseBackoff time.Duration
+	MaxBackoff  time.Duration
+}
+
 type QueueConfig struct {
 	MaxInFlight int
 	MaxDepth    int
@@ -19,11 +39,15 @@ type QueueConfig struct {
 type Config struct {
 	ListenAddr          string
 	UpstreamURL         string
+	Backends            []BackendConfig
 	MaxRequestBodyBytes int64
 	RequestTimeout      time.Duration
 	ShutdownTimeout     time.Duration
 	RequestIDHeader     string
+	EWMAAlpha           float64
 	Queue               QueueConfig
+	Health              HealthConfig
+	Retry               RetryConfig
 }
 
 func Default() Config {
@@ -33,11 +57,24 @@ func Default() Config {
 		RequestTimeout:      60 * time.Second,
 		ShutdownTimeout:     15 * time.Second,
 		RequestIDHeader:     "X-Request-ID",
+		EWMAAlpha:           0.2,
 		Queue: QueueConfig{
 			MaxInFlight: 64,
 			MaxDepth:    256,
 			WaitTimeout: 5 * time.Second,
 			RetryAfter:  1 * time.Second,
+		},
+		Health: HealthConfig{
+			CheckInterval:     5 * time.Second,
+			CheckTimeout:      2 * time.Second,
+			FailureThreshold:  5,
+			OpenDuration:      10 * time.Second,
+			HalfOpenMaxProbes: 1,
+		},
+		Retry: RetryConfig{
+			MaxAttempts: 3,
+			BaseBackoff: 50 * time.Millisecond,
+			MaxBackoff:  1 * time.Second,
 		},
 	}
 }
@@ -105,12 +142,144 @@ func applyYAML(cfg *Config, data []byte) error {
 				return err
 			}
 			cfg.RequestIDHeader = s
+		case "ewma_alpha":
+			f, err := asFloat64(k, v)
+			if err != nil {
+				return err
+			}
+			cfg.EWMAAlpha = f
+		case "backends":
+			bs, err := parseBackendsYAML(v)
+			if err != nil {
+				return err
+			}
+			cfg.Backends = bs
 		case "queue":
 			if err := applyQueueYAML(&cfg.Queue, v); err != nil {
 				return err
 			}
+		case "health":
+			if err := applyHealthYAML(&cfg.Health, v); err != nil {
+				return err
+			}
+		case "retry":
+			if err := applyRetryYAML(&cfg.Retry, v); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("unknown field %q", k)
+		}
+	}
+	return nil
+}
+
+func parseBackendsYAML(v any) ([]BackendConfig, error) {
+	seq, ok := v.([]any)
+	if !ok {
+		return nil, fmt.Errorf("backends must be a sequence")
+	}
+	out := make([]BackendConfig, 0, len(seq))
+	for _, entry := range seq {
+		m, ok := entry.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("each backend entry must be a mapping")
+		}
+		var b BackendConfig
+		for k, val := range m {
+			s, err := asString("backends."+k, val)
+			if err != nil {
+				return nil, err
+			}
+			switch k {
+			case "name":
+				b.Name = s
+			case "url":
+				b.URL = s
+			case "health_path":
+				b.HealthPath = s
+			default:
+				return nil, fmt.Errorf("unknown field %q", "backends."+k)
+			}
+		}
+		if b.HealthPath == "" {
+			b.HealthPath = "/health"
+		}
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+func applyHealthYAML(h *HealthConfig, v any) error {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return fmt.Errorf("health must be a mapping")
+	}
+	for k, val := range m {
+		switch k {
+		case "check_interval":
+			d, err := asDuration("health."+k, val)
+			if err != nil {
+				return err
+			}
+			h.CheckInterval = d
+		case "check_timeout":
+			d, err := asDuration("health."+k, val)
+			if err != nil {
+				return err
+			}
+			h.CheckTimeout = d
+		case "failure_threshold":
+			n, err := asInt64("health."+k, val)
+			if err != nil {
+				return err
+			}
+			h.FailureThreshold = int(n)
+		case "open_duration":
+			d, err := asDuration("health."+k, val)
+			if err != nil {
+				return err
+			}
+			h.OpenDuration = d
+		case "half_open_max_probes":
+			n, err := asInt64("health."+k, val)
+			if err != nil {
+				return err
+			}
+			h.HalfOpenMaxProbes = int(n)
+		default:
+			return fmt.Errorf("unknown field %q", "health."+k)
+		}
+	}
+	return nil
+}
+
+func applyRetryYAML(r *RetryConfig, v any) error {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return fmt.Errorf("retry must be a mapping")
+	}
+	for k, val := range m {
+		switch k {
+		case "max_attempts":
+			n, err := asInt64("retry."+k, val)
+			if err != nil {
+				return err
+			}
+			r.MaxAttempts = int(n)
+		case "base_backoff":
+			d, err := asDuration("retry."+k, val)
+			if err != nil {
+				return err
+			}
+			r.BaseBackoff = d
+		case "max_backoff":
+			d, err := asDuration("retry."+k, val)
+			if err != nil {
+				return err
+			}
+			r.MaxBackoff = d
+		default:
+			return fmt.Errorf("unknown field %q", "retry."+k)
 		}
 	}
 	return nil
@@ -213,6 +382,27 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		}
 		cfg.Queue.RetryAfter = d
 	}
+	if v, ok := lookup("GATEWAY_BACKENDS"); ok && strings.TrimSpace(v) != "" {
+		parts := strings.Split(v, ",")
+		bs := make([]BackendConfig, 0, len(parts))
+		for _, p := range parts {
+			u := strings.TrimSpace(p)
+			if u != "" {
+				bs = append(bs, BackendConfig{URL: u, HealthPath: "/health"})
+			}
+		}
+		cfg.Backends = bs
+	}
+	return nil
+}
+
+func (c Config) EffectiveBackends() []BackendConfig {
+	if len(c.Backends) > 0 {
+		return c.Backends
+	}
+	if strings.TrimSpace(c.UpstreamURL) != "" {
+		return []BackendConfig{{Name: "default", URL: c.UpstreamURL, HealthPath: "/health"}}
+	}
 	return nil
 }
 
@@ -220,8 +410,16 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.ListenAddr) == "" {
 		return fmt.Errorf("listen_addr must not be empty")
 	}
-	if err := validateHTTPURL("upstream_url", c.UpstreamURL); err != nil {
-		return err
+	if len(c.Backends) == 0 {
+		if err := validateHTTPURL("upstream_url", c.UpstreamURL); err != nil {
+			return err
+		}
+	} else {
+		for i, b := range c.Backends {
+			if err := validateHTTPURL(fmt.Sprintf("backends[%d].url", i), b.URL); err != nil {
+				return err
+			}
+		}
 	}
 	if c.MaxRequestBodyBytes <= 0 {
 		return fmt.Errorf("max_request_body_bytes must be positive")
@@ -235,6 +433,9 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.RequestIDHeader) == "" {
 		return fmt.Errorf("request_id_header must not be empty")
 	}
+	if c.EWMAAlpha <= 0 || c.EWMAAlpha > 1 {
+		return fmt.Errorf("ewma_alpha must be in (0, 1]")
+	}
 	if c.Queue.MaxInFlight <= 0 {
 		return fmt.Errorf("queue.max_in_flight must be positive")
 	}
@@ -246,6 +447,30 @@ func (c Config) Validate() error {
 	}
 	if c.Queue.RetryAfter <= 0 {
 		return fmt.Errorf("queue.retry_after must be positive")
+	}
+	if c.Health.CheckInterval <= 0 {
+		return fmt.Errorf("health.check_interval must be positive")
+	}
+	if c.Health.CheckTimeout <= 0 {
+		return fmt.Errorf("health.check_timeout must be positive")
+	}
+	if c.Health.FailureThreshold <= 0 {
+		return fmt.Errorf("health.failure_threshold must be positive")
+	}
+	if c.Health.OpenDuration <= 0 {
+		return fmt.Errorf("health.open_duration must be positive")
+	}
+	if c.Health.HalfOpenMaxProbes <= 0 {
+		return fmt.Errorf("health.half_open_max_probes must be positive")
+	}
+	if c.Retry.MaxAttempts <= 0 {
+		return fmt.Errorf("retry.max_attempts must be positive")
+	}
+	if c.Retry.BaseBackoff <= 0 {
+		return fmt.Errorf("retry.base_backoff must be positive")
+	}
+	if c.Retry.MaxBackoff < c.Retry.BaseBackoff {
+		return fmt.Errorf("retry.max_backoff must be >= retry.base_backoff")
 	}
 	return nil
 }
@@ -282,6 +507,18 @@ func asInt64(field string, v any) (int64, error) {
 		return 0, fmt.Errorf("%s must be an integer: %w", field, err)
 	}
 	return n, nil
+}
+
+func asFloat64(field string, v any) (float64, error) {
+	s, err := asString(field, v)
+	if err != nil {
+		return 0, err
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a float: %w", field, err)
+	}
+	return f, nil
 }
 
 func asDuration(field string, v any) (time.Duration, error) {

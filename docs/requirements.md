@@ -40,3 +40,11 @@
 - Full queue returns HTTP `429 Too Many Requests` with a `Retry-After` header.
 - Wait timeout returns HTTP `503 Service Unavailable`.
 - Client cancellation while queued removes the waiter promptly without leaking goroutines or slots.
+
+### M3: Routing, Health, and Resilience (`feat/routing-resilience`)
+- Covers FR-08 through FR-11.
+- Configure a backend pool via `backends` YAML list (falling back to single `upstream_url` when `backends` is omitted).
+- Route using least-outstanding-requests with tie-breaking by latency EWMA.
+- Perform active HTTP health checks and passive circuit-breaker ejection on consecutive failures, with half-open probing after `open_duration`.
+- Retry with full-jitter exponential backoff only when a failure occurs before the first byte is written to the client; never retry after streaming starts.
+- Drain in-flight SSE streams gracefully on `SIGTERM` within `shutdown_timeout`.
