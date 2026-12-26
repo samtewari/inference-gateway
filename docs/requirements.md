@@ -1,0 +1,25 @@
+# Requirements
+
+## Functional Requirements
+
+- FR-01: Expose `POST /v1/chat/completions` as an OpenAI-compatible HTTP proxy supporting SSE streaming with per-chunk flushing and non-streaming responses.
+- FR-02: Propagate client cancellation upstream through request context.
+- FR-03: Enforce configurable request body size limits and end-to-end request timeouts.
+- FR-04: Assign or preserve a request ID on every request and include it in response headers.
+- FR-05: Provide a deterministic `fakebackend` binary serving `/v1/chat/completions`, `/v1/models`, and `/health` with configurable time-to-first-token, inter-token delay, token count, error rate, and SSE streaming.
+- FR-06: Bound concurrent in-flight requests with a priority queue (`X-Priority` header) and per-request queue wait timeout.
+- FR-07: Return HTTP `429` with `Retry-After` when the queue is full and HTTP `503` when the queue wait deadline expires.
+- FR-08: Manage a configured pool of backends using least-outstanding-requests routing with latency EWMA tie-breaking.
+- FR-09: Perform active health checks, passive ejection on consecutive failures, and circuit breaking with half-open probing.
+- FR-10: Retry failed requests with jittered exponential backoff only before the first streamed byte is written to the client.
+- FR-11: Drain in-flight streams gracefully on `SIGTERM` before exiting.
+- FR-12: Load configuration from a YAML file with environment variable overrides and fail fast on invalid values.
+
+## Non-Functional Requirements
+
+- NFR-01: Go 1.22 or newer, standard library first; only `prometheus/client_golang` and `google/uuid` are permitted third-party dependencies.
+- NFR-02: No data races under `go test -race ./...`.
+- NFR-03: No goroutine leaks on cancellation or timeout paths.
+- NFR-04: Test coverage above 75 percent across `internal/`.
+- NFR-05: All public behavior is documented in `docs/`.
+- NFR-06: Benchmark figures are derived solely from real runs stored in `docs/benchmarks/`.
