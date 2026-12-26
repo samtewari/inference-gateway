@@ -83,3 +83,9 @@
 - `scripts/chaos.sh` runs `loadgen` against the `kind` deployment while randomly deleting backend and gateway pods, recording error rate, recovery time, topology, and machine specs to `docs/benchmarks/chaos-<timestamp>.json`.
 - `scripts/bench-vllm.sh` and `scripts/bench-llamacpp.sh` start the respective backend with documented flags and sweep target RPS both directly and through the gateway, saving raw JSON/CSV results to `docs/benchmarks/`.
 - Detect available hardware and run only scripts whose dependencies and models exist locally.
+
+### M10: Final Documentation (`docs/final`)
+- Provide a complete `README.md` with problem statement, Mermaid architecture diagram, quickstart, configuration/metrics/protocol reference, benchmark table generated solely from real files in `docs/benchmarks/`, and explicit limitations.
+- Finalize `docs/design.md` covering component responsibilities, request lifecycle, failure modes, and tradeoffs.
+- Update `CHANGELOG.md` for `v1.0.0`.
+- Verify `gofmt`, `go vet`, `golangci-lint`, and `go test -race ./...` before merging to `main` and tagging `v1.0.0`.
