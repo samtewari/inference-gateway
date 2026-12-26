@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fakebackend
+  labels:
+    app: fakebackend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: fakebackend
+  template:
+    metadata:
+      labels:
+        app: fakebackend
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      containers:
+        - name: fakebackend
+          image: inference-gateway-fakebackend:kind
+          imagePullPolicy: Never
+          args:
+            - -addr=:9000
+            - -ttft=20ms
+            - -inter-token=10ms
+            - -tokens=12
+            - -model=fake-model
+          ports:
+            - name: http
+              containerPort: 9000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 1
+            periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fakebackend
+  labels:
+    app: fakebackend
+spec:
+  type: ClusterIP
+  selector:
+    app: fakebackend
+  ports:
+    - name: http
+      port: 9000
+      targetPort: http

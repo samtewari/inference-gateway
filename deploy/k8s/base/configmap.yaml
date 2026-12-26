@@ -1,0 +1,39 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: inference-gateway-config
+data:
+  config.yaml: |
+    listen_addr: ":8080"
+    max_request_body_bytes: 1048576
+    request_timeout: 60s
+    shutdown_timeout: 15s
+    request_id_header: X-Request-ID
+    ewma_alpha: 0.2
+    backends:
+      - name: backend-0
+        url: http://fakebackend:9000
+        health_path: /health
+    queue:
+      max_in_flight: 64
+      max_depth: 256
+      wait_timeout: 5s
+      retry_after: 1s
+    health:
+      check_interval: 5s
+      check_timeout: 2s
+      failure_threshold: 3
+      open_duration: 10s
+      half_open_max_probes: 1
+    retry:
+      max_attempts: 3
+      base_backoff: 50ms
+      max_backoff: 1s
+    tcp:
+      listen_addr: ":9091"
+      max_frame_size: 1048576
+      read_timeout: 10s
+      write_timeout: 10s
+      idle_timeout: 60s
+      keepalive_period: 30s
+      write_buffer_size: 32

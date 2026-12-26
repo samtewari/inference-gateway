@@ -66,3 +66,9 @@
 - Exclude warmup requests from reported metrics while warming connections and backend paths.
 - Report achieved RPS, total/succeeded/errored/dropped counts, error rate overall and by HTTP status (or error class), p50/p90/p95/p99 end-to-end latency, p50/p99 time to first token, and mean tokens per second.
 - Include machine specifications alongside every saved JSON and CSV report written to `docs/benchmarks/`.
+
+### M7: Packaging and Deployment (`feat/deploy`)
+- Multi-stage `deploy/Dockerfile` compiling static (`CGO_ENABLED=0`) `gateway` and `fakebackend` binaries onto `gcr.io/distroless/static:nonroot`.
+- `deploy/k8s/base` manifests: `Deployment` (requests/limits, `/healthz` liveness, `/readyz` readiness), `Service`, `ConfigMap`, `HorizontalPodAutoscaler`, and `PodDisruptionBudget`.
+- Kustomize overlays for `dev` and `kind` (adding `fakebackend` deployment and service for local testing).
+- `deploy/kind-config.yaml` and `scripts/kind-up.sh` to create a local kind cluster and deploy the stack.

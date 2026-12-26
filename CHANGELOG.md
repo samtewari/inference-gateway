@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.8.0] - 2026-12-25
+
+### Added
+- `deploy/Dockerfile` and `.dockerignore`: multi-stage static distroless non-root images for `gateway` and `fakebackend`.
+- `deploy/k8s/base`: `Deployment`, `Service`, `ConfigMap`, `HorizontalPodAutoscaler`, and `PodDisruptionBudget`.
+- `deploy/k8s/overlays/dev` and `deploy/k8s/overlays/kind`: Kustomize overlays including `fakebackend` for local clusters.
+- `deploy/kind-config.yaml` and `scripts/kind-up.sh`.
+
 ## [v0.7.1] - 2026-12-25
 
 ### Changed
