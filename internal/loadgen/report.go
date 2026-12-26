@@ -12,9 +12,16 @@ import (
 	"time"
 )
 
+type Topology struct {
+	TargetProcess string   `json:"target_process"`
+	GatewayAddr   string   `json:"gateway_addr,omitempty"`
+	BackendAddrs  []string `json:"backend_addrs,omitempty"`
+}
+
 type Report struct {
 	Timestamp       time.Time          `json:"timestamp"`
 	TargetURL       string             `json:"target_url"`
+	Topology        Topology           `json:"topology"`
 	TargetRPS       float64            `json:"target_rps"`
 	DurationSeconds float64            `json:"duration_seconds"`
 	WarmupSeconds   float64            `json:"warmup_seconds"`
@@ -82,6 +89,9 @@ func WriteCSV(path string, r Report) error {
 	header := []string{
 		"timestamp",
 		"target_url",
+		"target_process",
+		"gateway_addr",
+		"backend_addrs_json",
 		"target_rps",
 		"duration_seconds",
 		"warmup_seconds",
@@ -117,9 +127,16 @@ func WriteCSV(path string, r Report) error {
 	if err != nil {
 		return err
 	}
+	backendsJSON, err := json.Marshal(r.Topology.BackendAddrs)
+	if err != nil {
+		return err
+	}
 	row := []string{
 		r.Timestamp.UTC().Format(time.RFC3339),
 		r.TargetURL,
+		r.Topology.TargetProcess,
+		r.Topology.GatewayAddr,
+		string(backendsJSON),
 		strconv.FormatFloat(r.TargetRPS, 'f', 2, 64),
 		strconv.FormatFloat(r.DurationSeconds, 'f', 2, 64),
 		strconv.FormatFloat(r.WarmupSeconds, 'f', 2, 64),

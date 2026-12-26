@@ -30,6 +30,7 @@ type Config struct {
 	RequestTimeout time.Duration
 	Seed           int64
 	Client         *http.Client
+	Topology       Topology
 }
 
 type sample struct {
@@ -273,6 +274,7 @@ func aggregate(cfg Config, samples []sample, ts time.Time) Report {
 	r := Report{
 		Timestamp:       ts.UTC(),
 		TargetURL:       cfg.TargetURL,
+		Topology:        cfg.Topology,
 		TargetRPS:       cfg.TargetRPS,
 		DurationSeconds: cfg.Duration.Seconds(),
 		WarmupSeconds:   cfg.Warmup.Seconds(),
