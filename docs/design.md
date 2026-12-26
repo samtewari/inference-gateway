@@ -73,3 +73,9 @@ Kubernetes manifests follow a Kustomize base-and-overlay layout under `deploy/k8
 - `verify`: Go 1.23 with module caching running `gofmt`, `go vet`, `golangci-lint`, `go test -race -cover ./...`, and `make build`.
 - `docker`: builds both `gateway` and `fakebackend` targets from `deploy/Dockerfile` with `load: false`.
 - `fuzz`: runs `go test -fuzz=FuzzDecodeFrame -fuzztime=30s ./internal/wire` independently so fuzz runtime does not delay unit feedback.
+
+## Current Milestone (M9)
+
+`internal/loadgen` extends `Report` with a `Topology` struct capturing `target_process`, `gateway_addr`, and `backend_addrs`, ensuring every JSON artifact unambiguously identifies what `loadgen` hit and on which ports.
+
+`scripts/chaos.sh` validates Docker, `kind`, `kubectl`, and cluster reachability before running `loadgen` alongside randomized pod deletions and measuring rollout recovery duration. `scripts/bench-vllm.sh` and `scripts/bench-llamacpp.sh` check for their respective binaries, models, and hardware (GPU for vLLM) and abort cleanly when absent rather than fabricating outputs.

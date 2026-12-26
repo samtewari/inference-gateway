@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,10 +29,20 @@ func main() {
 	seed := flag.Int64("seed", 1, "RNG seed")
 	outDir := flag.String("out-dir", "docs/benchmarks", "directory for JSON and CSV output")
 	name := flag.String("name", "", "output file base name (defaults to loadgen-<timestamp>)")
+	targetProcess := flag.String("target-process", "gateway", "process targeted by loadgen (gateway or backend)")
+	gatewayAddr := flag.String("gateway-addr", "", "gateway listen address and port")
+	backendAddrs := flag.String("backend-addrs", "", "comma-separated backend addresses and ports")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	var backends []string
+	for _, raw := range strings.Split(*backendAddrs, ",") {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			backends = append(backends, trimmed)
+		}
+	}
 
 	report, err := loadgen.Run(ctx, loadgen.Config{
 		TargetURL:      *target,
@@ -45,6 +56,11 @@ func main() {
 		Priority:       *priority,
 		RequestTimeout: *timeout,
 		Seed:           *seed,
+		Topology: loadgen.Topology{
+			TargetProcess: *targetProcess,
+			GatewayAddr:   *gatewayAddr,
+			BackendAddrs:  backends,
+		},
 	})
 	if err != nil {
 		log.Fatalf("loadgen: %v", err)
