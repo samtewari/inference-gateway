@@ -1,5 +1,6 @@
 BINARY_GATEWAY := bin/gateway
 BINARY_FAKEBACKEND := bin/fakebackend
+BINARY_LOADGEN := bin/loadgen
 IMAGE := inference-gateway:dev
 
 .PHONY: build test lint run docker
@@ -7,6 +8,7 @@ IMAGE := inference-gateway:dev
 build:
 	go build -o $(BINARY_GATEWAY) ./cmd/gateway
 	go build -o $(BINARY_FAKEBACKEND) ./cmd/fakebackend
+	go build -o $(BINARY_LOADGEN) ./cmd/loadgen
 
 test:
 	go test -race -cover ./...

@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.7.0] - 2026-12-25
+
+### Added
+- `internal/loadgen`: open-loop Poisson arrival load generator with warmup exclusion, concurrency cap, SSE TTFT/token tracking, percentile aggregation, machine specs capture, and JSON/CSV writers.
+- `cmd/loadgen`: CLI for running load tests and saving results to `docs/benchmarks/`.
+- `Makefile`: added `bin/loadgen` to the `build` target.
+- `docs/benchmarks/`: recorded a real `fakebackend` + gateway benchmark run (JSON and CSV) with machine specs.
+
 ## [v0.6.0] - 2026-12-25
 
 ### Added
