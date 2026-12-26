@@ -1,0 +1,48 @@
+{
+  "timestamp": "2026-12-26T04:58:15.437302971Z",
+  "target_url": "http://127.0.0.1:8080/v1/chat/completions",
+  "topology": {
+    "target_process": "gateway",
+    "gateway_addr": "127.0.0.1:8080",
+    "backend_addrs": [
+      "fakebackend:9000"
+    ]
+  },
+  "target_rps": 10,
+  "duration_seconds": 30,
+  "warmup_seconds": 3,
+  "concurrency_cap": 64,
+  "prompt_tokens": 32,
+  "output_tokens": 16,
+  "achieved_rps": 6.733333333333333,
+  "total_requests": 274,
+  "succeeded": 202,
+  "failed": 72,
+  "dropped": 0,
+  "error_rate": 0.26277372262773724,
+  "error_by_status": {
+    "502": 1,
+    "503": 71
+  },
+  "error_rate_by_status": {
+    "502": 0.0036496350364963502,
+    "503": 0.2591240875912409
+  },
+  "latency_p50_ms": 183.365094,
+  "latency_p90_ms": 187.039057,
+  "latency_p95_ms": 188.015237,
+  "latency_p99_ms": 191.210646,
+  "ttft_p50_ms": 22.841843,
+  "ttft_p99_ms": 26.951417,
+  "mean_tokens_per_sec": 86.51004916694343,
+  "machine": {
+    "os": "linux",
+    "arch": "amd64",
+    "go_version": "go1.23.4",
+    "num_cpu": 16,
+    "hostname": "Sam",
+    "cpu_model": "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics",
+    "mem_total_kb": "7772344 kB",
+    "kernel": "6.6.87.2-microsoft-standard-WSL2"
+  }
+}
