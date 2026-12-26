@@ -32,3 +32,11 @@
 When an in-flight slot is released, ownership transfers directly to the highest-priority waiter before new arrivals can acquire it, preventing barging. If a waiter's context or wait deadline fires concurrently with a grant, the waiter checks its `ready` channel under lock so slots are never leaked.
 
 `internal/server` acquires a slot after body validation and before dispatching upstream, mapping `ErrQueueFull` to `429` with `Retry-After` and `ErrQueueTimeout` to `503`. The slot is held for the entire lifetime of the response stream and released on return.
+
+## Current Milestone (M3)
+
+`internal/health` provides a three-state `CircuitBreaker` (`closed`, `open`, `half_open`) with an injectable clock and a periodic `Checker` that probes each backend's health endpoint and stops cleanly on context cancellation.
+
+`internal/router` manages a `Pool` of backends tracking outstanding request counts, latency EWMA, active health status, and per-backend circuit breakers. Selection runs under a short mutex so checking availability, breaking ties by EWMA, and incrementing `outstanding` happen atomically without consuming probe slots on losing candidates.
+
+`internal/server` dispatches requests through the pool with jittered exponential backoff retries strictly before the first byte is written to the downstream response. Once streaming begins, any mid-stream disconnect records a breaker failure and terminates without retrying. `cmd/gateway` starts the active health checker and drains active streams via `http.Server.Shutdown` on `SIGTERM`.
