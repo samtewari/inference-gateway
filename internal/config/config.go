@@ -9,6 +9,13 @@ import (
 	"time"
 )
 
+type QueueConfig struct {
+	MaxInFlight int
+	MaxDepth    int
+	WaitTimeout time.Duration
+	RetryAfter  time.Duration
+}
+
 type Config struct {
 	ListenAddr          string
 	UpstreamURL         string
@@ -16,6 +23,7 @@ type Config struct {
 	RequestTimeout      time.Duration
 	ShutdownTimeout     time.Duration
 	RequestIDHeader     string
+	Queue               QueueConfig
 }
 
 func Default() Config {
@@ -25,6 +33,12 @@ func Default() Config {
 		RequestTimeout:      60 * time.Second,
 		ShutdownTimeout:     15 * time.Second,
 		RequestIDHeader:     "X-Request-ID",
+		Queue: QueueConfig{
+			MaxInFlight: 64,
+			MaxDepth:    256,
+			WaitTimeout: 5 * time.Second,
+			RetryAfter:  1 * time.Second,
+		},
 	}
 }
 
@@ -91,8 +105,50 @@ func applyYAML(cfg *Config, data []byte) error {
 				return err
 			}
 			cfg.RequestIDHeader = s
+		case "queue":
+			if err := applyQueueYAML(&cfg.Queue, v); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("unknown field %q", k)
+		}
+	}
+	return nil
+}
+
+func applyQueueYAML(q *QueueConfig, v any) error {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return fmt.Errorf("queue must be a mapping")
+	}
+	for k, val := range m {
+		switch k {
+		case "max_in_flight":
+			n, err := asInt64("queue."+k, val)
+			if err != nil {
+				return err
+			}
+			q.MaxInFlight = int(n)
+		case "max_depth":
+			n, err := asInt64("queue."+k, val)
+			if err != nil {
+				return err
+			}
+			q.MaxDepth = int(n)
+		case "wait_timeout":
+			d, err := asDuration("queue."+k, val)
+			if err != nil {
+				return err
+			}
+			q.WaitTimeout = d
+		case "retry_after":
+			d, err := asDuration("queue."+k, val)
+			if err != nil {
+				return err
+			}
+			q.RetryAfter = d
+		default:
+			return fmt.Errorf("unknown field %q", "queue."+k)
 		}
 	}
 	return nil
@@ -129,6 +185,34 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	if v, ok := lookup("GATEWAY_REQUEST_ID_HEADER"); ok {
 		cfg.RequestIDHeader = v
 	}
+	if v, ok := lookup("GATEWAY_QUEUE_MAX_IN_FLIGHT"); ok {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("GATEWAY_QUEUE_MAX_IN_FLIGHT: %w", err)
+		}
+		cfg.Queue.MaxInFlight = n
+	}
+	if v, ok := lookup("GATEWAY_QUEUE_MAX_DEPTH"); ok {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("GATEWAY_QUEUE_MAX_DEPTH: %w", err)
+		}
+		cfg.Queue.MaxDepth = n
+	}
+	if v, ok := lookup("GATEWAY_QUEUE_WAIT_TIMEOUT"); ok {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("GATEWAY_QUEUE_WAIT_TIMEOUT: %w", err)
+		}
+		cfg.Queue.WaitTimeout = d
+	}
+	if v, ok := lookup("GATEWAY_QUEUE_RETRY_AFTER"); ok {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("GATEWAY_QUEUE_RETRY_AFTER: %w", err)
+		}
+		cfg.Queue.RetryAfter = d
+	}
 	return nil
 }
 
@@ -150,6 +234,18 @@ func (c Config) Validate() error {
 	}
 	if strings.TrimSpace(c.RequestIDHeader) == "" {
 		return fmt.Errorf("request_id_header must not be empty")
+	}
+	if c.Queue.MaxInFlight <= 0 {
+		return fmt.Errorf("queue.max_in_flight must be positive")
+	}
+	if c.Queue.MaxDepth < 0 {
+		return fmt.Errorf("queue.max_depth must be non-negative")
+	}
+	if c.Queue.WaitTimeout <= 0 {
+		return fmt.Errorf("queue.wait_timeout must be positive")
+	}
+	if c.Queue.RetryAfter <= 0 {
+		return fmt.Errorf("queue.retry_after must be positive")
 	}
 	return nil
 }

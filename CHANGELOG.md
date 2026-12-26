@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.3.0] - 2026-12-25
+
+### Added
+- `internal/queue`: bounded max-priority queue limiter with FIFO tie-breaking, global in-flight cap, wait timeout, and slot handoff without background goroutines.
+- `internal/config`: `queue` YAML section and `GATEWAY_QUEUE_*` environment overrides.
+- `internal/server`: `X-Priority` parsing, `429` with `Retry-After` on full queue, and `503` on queue wait timeout.
+
 ## [v0.2.0] - 2026-12-25
 
 ### Added

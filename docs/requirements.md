@@ -32,3 +32,11 @@
 - Request timeout defaults to 60s and returns `504` when exceeded before headers are written.
 - Request ID header defaults to `X-Request-ID`; generated as UUID v4 if absent.
 - `fakebackend` serves `POST /v1/chat/completions`, `GET /v1/models`, and `GET /health`.
+
+### M2: Admission Control (`feat/admission-control`)
+- Covers FR-06 and FR-07.
+- Requests carry an optional integer `X-Priority` header (higher values are served first; ties broken FIFO; missing or invalid values default to `0`).
+- Global `max_in_flight` limits active proxied requests; `max_depth` bounds waiting requests.
+- Full queue returns HTTP `429 Too Many Requests` with a `Retry-After` header.
+- Wait timeout returns HTTP `503 Service Unavailable`.
+- Client cancellation while queued removes the waiter promptly without leaking goroutines or slots.

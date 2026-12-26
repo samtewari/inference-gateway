@@ -5,10 +5,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/samtewari/inference-gateway/internal/queue"
 )
 
 const streamBufferSize = 4096
@@ -30,6 +34,7 @@ type Config struct {
 	RequestTimeout      time.Duration
 	RequestIDHeader     string
 	Transport           http.RoundTripper
+	Limiter             *queue.Limiter
 }
 
 type Server struct {
@@ -92,6 +97,32 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		http.Error(w, "failed to read request body", http.StatusBadRequest)
 		return
+	}
+
+	if s.cfg.Limiter != nil {
+		priority := queue.ParsePriority(r.Header.Get("X-Priority"))
+		release, err := s.cfg.Limiter.Acquire(ctx, priority)
+		if err != nil {
+			if errors.Is(err, queue.ErrQueueFull) {
+				secs := int(math.Ceil(s.cfg.Limiter.RetryAfter().Seconds()))
+				if secs < 1 {
+					secs = 1
+				}
+				w.Header().Set("Retry-After", strconv.Itoa(secs))
+				http.Error(w, "queue full", http.StatusTooManyRequests)
+				return
+			}
+			if errors.Is(err, queue.ErrQueueTimeout) {
+				http.Error(w, "queue wait timeout", http.StatusServiceUnavailable)
+				return
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				http.Error(w, "upstream timeout", http.StatusGatewayTimeout)
+				return
+			}
+			return
+		}
+		defer release()
 	}
 
 	target := *s.upstream
