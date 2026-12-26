@@ -77,3 +77,9 @@
 - Run on `push` and `pull_request` to `main`.
 - Primary job checks `gofmt`, runs `go vet ./...`, `golangci-lint`, `go test -race -cover ./...`, builds all binaries, and builds both Docker image targets (`gateway` and `fakebackend`) with Go module caching.
 - Separate job executes `FuzzDecodeFrame` briefly (`-fuzztime=30s`).
+
+### M9: Chaos and Benchmark Harness (`feat/chaos-bench`)
+- Every benchmark JSON written by `loadgen` or harness scripts records full `topology` metadata (target process, gateway address/port, backend address(es)/port(s)) alongside `machine` specs.
+- `scripts/chaos.sh` runs `loadgen` against the `kind` deployment while randomly deleting backend and gateway pods, recording error rate, recovery time, topology, and machine specs to `docs/benchmarks/chaos-<timestamp>.json`.
+- `scripts/bench-vllm.sh` and `scripts/bench-llamacpp.sh` start the respective backend with documented flags and sweep target RPS both directly and through the gateway, saving raw JSON/CSV results to `docs/benchmarks/`.
+- Detect available hardware and run only scripts whose dependencies and models exist locally.
