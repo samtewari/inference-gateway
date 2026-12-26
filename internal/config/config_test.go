@@ -226,3 +226,82 @@ func TestParseSimpleYAMLNestedAndSeq(t *testing.T) {
 		t.Fatalf("unexpected empty_section: %#v", m["empty_section"])
 	}
 }
+
+func TestLoadBackendsHealthRetryConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	content := strings.Join([]string{
+		"ewma_alpha: 0.3",
+		"backends:",
+		"  - name: b1",
+		"    url: http://127.0.0.1:8001",
+		"    health_path: /ready",
+		"  - name: b2",
+		"    url: http://127.0.0.1:8002",
+		"health:",
+		"  check_interval: 2s",
+		"  check_timeout: 500ms",
+		"  failure_threshold: 3",
+		"  open_duration: 15s",
+		"  half_open_max_probes: 2",
+		"retry:",
+		"  max_attempts: 4",
+		"  base_backoff: 25ms",
+		"  max_backoff: 200ms",
+	}, "\n")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	bs := cfg.EffectiveBackends()
+	if len(bs) != 2 || bs[0].HealthPath != "/ready" || bs[1].HealthPath != "/health" {
+		t.Fatalf("unexpected backends: %+v", bs)
+	}
+	if cfg.EWMAAlpha != 0.3 || cfg.Health.FailureThreshold != 3 || cfg.Retry.MaxAttempts != 4 {
+		t.Fatalf("unexpected config values: %+v", cfg)
+	}
+	if cfg.Health.CheckInterval != 2*time.Second || cfg.Retry.MaxBackoff != 200*time.Millisecond {
+		t.Fatalf("unexpected durations: %+v", cfg)
+	}
+
+	t.Setenv("GATEWAY_BACKENDS", "http://a:8000, http://b:8000")
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load with GATEWAY_BACKENDS: %v", err)
+	}
+	if len(cfg.Backends) != 2 || cfg.Backends[0].URL != "http://a:8000" {
+		t.Fatalf("unexpected GATEWAY_BACKENDS: %+v", cfg.Backends)
+	}
+}
+
+func TestLoadBackendsHealthRetryErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+	}{
+		{name: "bad ewma", yaml: "upstream_url: http://a:8000\newma_alpha: 1.5\n"},
+		{name: "bad backend url", yaml: "backends:\n  - url: ftp://a:8000\n"},
+		{name: "unknown backend field", yaml: "backends:\n  - foo: bar\n"},
+		{name: "backends not seq", yaml: "backends: nope\n"},
+		{name: "bad health threshold", yaml: "upstream_url: http://a:8000\nhealth:\n  failure_threshold: 0\n"},
+		{name: "unknown health field", yaml: "upstream_url: http://a:8000\nhealth:\n  foo: 1\n"},
+		{name: "bad retry attempts", yaml: "upstream_url: http://a:8000\nretry:\n  max_attempts: 0\n"},
+		{name: "retry max lt base", yaml: "upstream_url: http://a:8000\nretry:\n  base_backoff: 100ms\n  max_backoff: 10ms\n"},
+		{name: "unknown retry field", yaml: "upstream_url: http://a:8000\nretry:\n  foo: 1\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.yaml), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			if _, err := Load(path); err == nil {
+				t.Fatalf("expected error, got nil")
+			}
+		})
+	}
+}
