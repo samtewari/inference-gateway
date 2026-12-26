@@ -2,80 +2,88 @@
 
 ## Overview
 
-`inference-gateway` sits in front of one or more OpenAI-compatible inference backends (such as vLLM or `llama-server`). Continuous batching remains the responsibility of the backend; the gateway handles admission control, load-aware routing, health checking, retries prior to streaming, and graceful shutdown.
+`inference-gateway` is a reverse proxy and admission-control layer placed in front of one or more OpenAI-compatible inference backends (such as vLLM or `llama-server`). Continuous batching and GPU/CPU scheduling remain the responsibility of the backend; the gateway provides bounded priority queuing, load-aware routing, health checking, circuit breaking, pre-stream retries, observability, an optional framed TCP listener, and graceful shutdown.
 
-## Planned Components
+## Component Responsibilities
 
-- `cmd/gateway`: entrypoint loading configuration and wiring HTTP server components.
-- `cmd/fakebackend`: deterministic OpenAI-compatible server for automated tests.
-- `cmd/loadgen`: open-loop load generator (M6).
-- `internal/config`: YAML subset loader, environment overrides, and validation.
-- `internal/server`: HTTP handlers, SSE streaming proxy, request ID propagation, size limits, and timeouts.
-- `internal/queue`: bounded priority queue and global in-flight concurrency limiter (M2).
-- `internal/router`: backend pool, least-outstanding-requests selector, latency EWMA, and retry coordinator (M3).
-- `internal/health`: active health prober, passive failure tracker, and circuit breaker (M3).
-- `internal/metrics`: Prometheus instrumentation (M4).
-- `internal/wire`: length-prefixed binary TCP protocol (M5).
+| Component | Path | Responsibility |
+| --- | --- | --- |
+| Gateway binary | `cmd/gateway` | Loads and validates config, wires pool, active health checker, queue limiter, Prometheus metrics, HTTP server, optional TCP wire listener, and `SIGTERM`/`SIGINT` graceful shutdown. |
+| Wire bridge | `cmd/gateway/wire_bridge.go` | Adapts TCP `TypeRequest` frames into `POST /v1/chat/completions` calls against the HTTP handler so admission control, routing, resilience, and metrics share one pipeline. |
+| Fake backend | `cmd/fakebackend`, `internal/fakebackend` | Deterministic OpenAI-compatible streaming server (`/v1/chat/completions`, `/v1/models`, `/health`) with configurable TTFT, inter-token delay, token count, seeded error injection, and test hooks (`FailFirst`, `DisconnectAfter`, `SetHealthStatus`). |
+| Load generator | `cmd/loadgen`, `internal/loadgen` | Open-loop Poisson arrival generator (`-ln(1-U)/target_rps`) with warmup exclusion, concurrency cap, SSE TTFT/token parsing, nearest-rank percentiles, host spec collection, topology metadata, and JSON/CSV writers. |
+| Configuration | `internal/config` | Decodes YAML with `gopkg.in/yaml.v3` (`KnownFields(true)`), applies `GATEWAY_*` environment overrides, defaults missing values, and validates invariants at startup. |
+| HTTP/SSE proxy | `internal/server` | Exposes `POST /v1/chat/completions`, `GET /healthz`, `GET /readyz`, and `GET /metrics`; manages request IDs (`crypto/rand` UUID v4 when absent), body caps, timeouts, SSE chunk flushing, token metric observation, and structured JSON logging via `log/slog`. |
+| Admission control | `internal/queue` | Lock-protected `container/heap` max-priority queue with monotonic FIFO tie-breaking, global in-flight cap, per-request wait timeout, and direct slot handoff without background goroutines. |
+| Routing and retry | `internal/router` | Backend pool tracking `outstanding` counts and latency EWMA per backend, atomic least-outstanding-requests selection with EWMA tie-breaking, and full-jitter exponential backoff helpers. |
+| Health and breaker | `internal/health` | Three-state circuit breaker (`closed`, `open`, `half_open`) with injectable clock, plus a periodic active HTTP health checker that stops cleanly on context cancellation. |
+| Metrics | `internal/metrics` | Registers Prometheus collectors on an isolated `*prometheus.Registry` and exposes `GET /metrics` via `promhttp.HandlerFor`. |
+| Wire protocol | `internal/wire` | Length-prefixed binary TCP frame codec (`uint32` big-endian length + `uint8` type + payload) and concurrent TCP server with `TCP_NODELAY`, keepalive, read/write/idle deadlines, and bounded per-connection write queues. |
 
-## Current Milestone (M1)
+## Request Lifecycle
 
-`internal/config` decodes YAML configuration with `gopkg.in/yaml.v3` (`KnownFields(true)`) and applies `GATEWAY_*` environment overrides before validating fields.
+### HTTP (`POST /v1/chat/completions`)
 
-`internal/fakebackend` provides a deterministic OpenAI-compatible HTTP handler shared by `cmd/fakebackend` and integration tests, supporting configurable TTFT, inter-token delay, token count, and seeded error injection.
+1. **Ingress and metadata**: `handleChatCompletions` records `reqStart`, reads or generates `X-Request-ID` (configurable via `request_id_header`), echoes it on the response, binds it to a request-scoped `log/slog` logger, and derives a timeout context from `r.Context()` with `request_timeout`.
+2. **Body read and limit**: Reads the request body through `http.MaxBytesReader` capped at `max_request_body_bytes`. Oversized payloads return `413`; other read failures return `400`.
+3. **Admission control**: Parses integer `X-Priority` (defaulting missing/invalid values to `0`) and calls `Limiter.Acquire`. Wait time is recorded in `inference_gateway_queue_wait_seconds`.
+   - If `inFlight < max_in_flight`, a slot is acquired immediately.
+   - If `queueDepth >= max_depth`, returns `429 Too Many Requests` with `Retry-After`.
+   - If waiting exceeds `queue.wait_timeout`, returns `503 Service Unavailable`.
+   - If the request context is canceled while queued, the waiter is removed under lock and the handler returns without leaking slots or goroutines.
+   - On release, slot ownership transfers directly to the highest-priority waiter before new arrivals can acquire it, preventing barging.
+4. **Routing and pre-stream retries**: Runs up to `retry.max_attempts`:
+   - Before each retry attempt (`attempt > 0`), sleeps for full-jitter exponential backoff bounded by `retry.base_backoff` and `retry.max_backoff`, aborting on context cancellation.
+   - Calls `Pool.Pick(exclude)` under a short mutex so checking `activeHealthy`, checking circuit breaker availability, breaking ties by latency EWMA, and incrementing `outstanding` occur atomically. When `pool.Len() == 1`, `exclude` is `nil` so retries can re-attempt the single backend.
+   - If no backend is eligible on attempt 0, increments `no_healthy` and returns `503`.
+5. **Upstream dispatch and streaming**:
+   - Sends the request upstream with non-hop-by-hop headers copied and `request_id_header` propagated.
+   - Transport errors (excluding client cancellation) and `5xx` responses before any response byte is sent record a breaker failure and are retryable (except `context.DeadlineExceeded`, which returns `504` without retrying).
+   - Once headers are written, SSE responses (`Content-Type: text/event-stream`) are flushed immediately and then flushed after every `Read` chunk (4 KiB buffer).
+   - A non-blocking `sseObserver` parses `data:` lines as chunks pass through, recording TTFT on the first non-empty `choices[].delta.content`, inter-token latency between consecutive content deltas, and mean tokens per second when the stream ends.
+   - On `io.EOF`, `Selection.RecordSuccess` decrements `outstanding`, updates latency EWMA, and closes a half-open breaker if the request was a probe. On client cancellation, `Selection.ReleaseNeutral` releases the slot (and any probe token) without penalizing the backend. On upstream mid-stream read error, `Selection.RecordFailure` increments failure state and increments `upstream_errors_total{class="mid_stream"}` without retrying.
+6. **Completion**: The deferred `release()` returns the admission slot, refreshes Prometheus gauges (`queue_depth`, `in_flight`, `circuit_state`), and observes `request_duration_seconds`.
 
-`internal/server` exposes `POST /v1/chat/completions`. For each request it assigns or preserves `X-Request-ID`, caps the request body via `http.MaxBytesReader`, derives a timeout context from the incoming request context, forwards non-hop-by-hop headers upstream, and copies upstream bytes back while flushing after every chunk for SSE responses.
+### Operational Endpoints
 
-## Current Milestone (M2)
+`GET /healthz`, `GET /readyz`, and `GET /metrics` are registered directly on the `http.ServeMux` and bypass the admission queue so Kubernetes probes and Prometheus scrapes remain responsive under saturation. `/healthz` returns `200 {"status":"ok"}`. `/readyz` returns `200 {"status":"ready"}` when `Pool.HasHealthy()` is true and `503 {"status":"not_ready"}` otherwise.
 
-`internal/queue` implements a lock-protected `Limiter` backed by a `container/heap` max-priority queue with monotonic sequence numbers for FIFO tie-breaking. It requires no background goroutines.
+### TCP Wire Protocol
 
-When an in-flight slot is released, ownership transfers directly to the highest-priority waiter before new arrivals can acquire it, preventing barging. If a waiter's context or wait deadline fires concurrently with a grant, the waiter checks its `ready` channel under lock so slots are never leaked.
+When `tcp.listen_addr` (`GATEWAY_TCP_LISTEN_ADDR`) is set, `internal/wire.Server` accepts raw TCP connections with `TCP_NODELAY`, TCP keepalive, per-operation read/write deadlines, idle timeout, and a dedicated writer goroutine fed by a bounded channel (`write_buffer_size`). `TypePing` echoes `TypePong`. `TypeRequest` invokes `newWireHandler(httpHandler)` sequentially per connection, emitting each response chunk as `TypeTokenChunk`, followed by `TypeEnd` on success or `TypeError` on failure. See [protocol.md](protocol.md) for the frame layout and state machine.
 
-`internal/server` acquires a slot after body validation and before dispatching upstream, mapping `ErrQueueFull` to `429` with `Retry-After` and `ErrQueueTimeout` to `503`. The slot is held for the entire lifetime of the response stream and released on return.
+### Shutdown
 
-## Current Milestone (M3)
+On `SIGINT` or `SIGTERM`, `cmd/gateway` cancels the TCP listener context, invokes `http.Server.Shutdown` bounded by `shutdown_timeout` to drain in-flight HTTP and SSE streams, waits for the TCP server to finish, and finally cancels and waits on the active health checker.
 
-`internal/health` provides a three-state `CircuitBreaker` (`closed`, `open`, `half_open`) with an injectable clock and a periodic `Checker` that probes each backend's health endpoint and stops cleanly on context cancellation.
+## Failure Modes and Handling
 
-`internal/router` manages a `Pool` of backends tracking outstanding request counts, latency EWMA, active health status, and per-backend circuit breakers. Selection runs under a short mutex so checking availability, breaking ties by EWMA, and incrementing `outstanding` happen atomically without consuming probe slots on losing candidates.
+| Failure mode | Behavior |
+| --- | --- |
+| Request body exceeds `max_request_body_bytes` | Rejected with `413 Request Entity Too Large` before acquiring a queue slot. |
+| Admission queue full (`max_depth` reached) | Rejected immediately with `429 Too Many Requests` and integer `Retry-After` header. |
+| Request waits longer than `queue.wait_timeout` | Removed from heap and rejected with `503 Service Unavailable`. |
+| Client disconnects while queued | Removed from heap under lock; ready channel checked under lock to avoid leaking granted slots. |
+| Client disconnects during streaming | Context cancellation propagates to upstream HTTP request; `ReleaseNeutral` avoids tripping the breaker. |
+| Backend unreachable or returns `5xx` before streaming | Counts toward `failure_threshold`, increments `upstream_errors_total` (`connect` or `status_5xx`), retries with jittered backoff up to `max_attempts` on another eligible backend (or the sole backend when pool size is 1). |
+| Backend fails mid-stream | Does not retry (bytes already delivered); records breaker failure and increments `upstream_errors_total{class="mid_stream"}`. |
+| Consecutive failures reach `failure_threshold` | Circuit breaker transitions `closed -> open` for `open_duration`, ejecting the backend from routing and `/readyz`. |
+| `open_duration` elapses | Next selection transitions `open -> half_open` and allows up to `half_open_max_probes` probe requests; success closes the breaker, failure re-opens it. |
+| Active health check fails (non-2xx or transport error) | Marks `activeHealthy = false`, excluding the backend from `Pool.Pick` and `Pool.HasHealthy()` until a subsequent probe returns 2xx. |
+| All backends unhealthy or circuits open | Returns `503 Service Unavailable` (`no_healthy`); `/readyz` returns `503`. |
+| Request exceeds `request_timeout` before headers | Returns `504 Gateway Timeout` and increments `upstream_errors_total{class="timeout"}`. |
+| Slow TCP client stalls outbound buffer | When the bounded write channel stays full past `write_timeout`, the server cancels the active request and closes the connection. |
+| Invalid or oversized TCP frame | Rejected immediately by `DecodeFrame` (`ErrUnknownType` or `ErrFrameTooLarge`) and connection closed. |
+| Process receives `SIGTERM` | Stops accepting new HTTP/TCP work and drains active streams within `shutdown_timeout`. |
 
-`internal/server` dispatches requests through the pool with jittered exponential backoff retries strictly before the first byte is written to the downstream response. Once streaming begins, any mid-stream disconnect records a breaker failure and terminates without retrying. `cmd/gateway` starts the active health checker and drains active streams via `http.Server.Shutdown` on `SIGTERM`.
+## Tradeoffs
 
-## Current Milestone (M4)
-
-`internal/metrics` registers Prometheus collectors on an isolated `*prometheus.Registry` to prevent global state collisions in tests. Circuit state gauges encode `closed=0`, `half_open=1`, and `open=2` per backend.
-
-`internal/server` attaches a non-blocking SSE line observer to the streaming copy loop. It records time-to-first-token on the first content delta, inter-token latency between consecutive content deltas, and mean tokens per second on completion, while continuing to flush every raw chunk downstream immediately.
-
-Operational endpoints `GET /metrics`, `GET /healthz`, and `GET /readyz` bypass the admission queue so scraping and probes remain responsive under saturation. Request handling emits structured JSON logs via `log/slog` carrying `request_id` on every line.
-
-## Current Milestone (M5)
-
-`internal/wire` implements a length-prefixed binary frame codec (`uint32` big-endian payload length + `uint8` message type + payload) and a concurrent TCP server. Each connection disables Nagle (`TCP_NODELAY`), enables TCP keepalive, applies per-operation read/write deadlines and an idle timeout, and routes outbound frames through a bounded channel drained by a dedicated writer goroutine.
-
-If a slow client allows the outbound buffer to stay full past the write deadline, the server cancels the active request and closes the connection rather than blocking indefinitely. When configured via `tcp.listen_addr` (`GATEWAY_TCP_LISTEN_ADDR`), `cmd/gateway` starts the TCP listener alongside the HTTP server and adapts `TypeRequest` frames through the HTTP handler so admission control, routing, resilience, and metrics remain unified.
-
-## Current Milestone (M6)
-
-`internal/loadgen` schedules requests according to an open-loop Poisson arrival process (`-ln(1-U)/target_rps`) with a seeded RNG. Unlike closed-loop workers, arrivals remain independent of backend latency; when active requests reach `concurrency_cap`, excess arrivals are recorded as dropped rather than delaying future scheduled arrivals.
-
-Each SSE response is scanned line-by-line to capture time-to-first-token on the first content delta and total streamed tokens. `Report` aggregates nearest-rank percentiles across the measurement window (excluding warmup), computes achieved RPS over the configured duration, attaches host hardware and OS specs, and writes both JSON and CSV artifacts.
-
-## Current Milestone (M7)
-
-`deploy/Dockerfile` uses a multi-stage Go builder (`CGO_ENABLED=0`) targeting `gcr.io/distroless/static:nonroot` with separate `fakebackend` and default `gateway` runtime stages.
-
-Kubernetes manifests follow a Kustomize base-and-overlay layout under `deploy/k8s/`. The base defines the gateway `Deployment` (non-root security context, resource requests/limits, `/healthz` and `/readyz` probes), `Service`, `ConfigMap`, `HorizontalPodAutoscaler`, and `PodDisruptionBudget`. The `dev` overlay runs a single replica with `IfNotPresent`, while the `kind` overlay deploys two gateway replicas and two `fakebackend` replicas so readiness and chaos pod deletions can be exercised locally.
-
-## Current Milestone (M8)
-
-`.github/workflows/ci.yml` defines three parallel jobs on `push` and `pull_request`:
-- `verify`: Go 1.23 with module caching running `gofmt`, `go vet`, `golangci-lint`, `go test -race -cover ./...`, and `make build`.
-- `docker`: builds both `gateway` and `fakebackend` targets from `deploy/Dockerfile` with `load: false`.
-- `fuzz`: runs `go test -fuzz=FuzzDecodeFrame -fuzztime=30s ./internal/wire` independently so fuzz runtime does not delay unit feedback.
-
-## Current Milestone (M9)
-
-`internal/loadgen` extends `Report` with a `Topology` struct capturing `target_process`, `gateway_addr`, and `backend_addrs`, ensuring every JSON artifact unambiguously identifies what `loadgen` hit and on which ports.
-
-`scripts/chaos.sh` validates Docker, `kind`, `kubectl`, and cluster reachability before running `loadgen` alongside randomized pod deletions and measuring rollout recovery duration. `scripts/bench-vllm.sh` and `scripts/bench-llamacpp.sh` check for their respective binaries, models, and hardware (GPU for vLLM) and abort cleanly when absent rather than fabricating outputs.
+- **No continuous batching in the gateway**: Batching KV-cache slots requires tight integration with model execution and token memory. Keeping the gateway backend-agnostic lets it front vLLM, `llama-server`, or `fakebackend` uniformly, while bounding concurrency and shedding load at the edge.
+- **No retries after the first streamed byte**: Retrying mid-stream would duplicate or corrupt tokens already flushed to the client. Retries are restricted strictly to pre-stream transport errors and `5xx` responses.
+- **Lock-based priority queue without background goroutines**: A single mutex + `container/heap` keeps cancellation deterministic and eliminates background leak surfaces. Contention is negligible relative to LLM request durations (tens to thousands of milliseconds).
+- **Direct HTTP handler bridge for TCP wire protocol**: Adapting `TypeRequest` through `http.Handler` avoids duplicating admission control, routing, retry, and metric code paths, at the cost of allocating an in-memory `http.Request` per frame.
+- **Single-pool configuration with Kubernetes Service DNS**: In `deploy/k8s/base/configmap.yaml`, the gateway configures one upstream URL (`http://fakebackend:9000`) backed by Kubernetes Service load balancing across pod replicas. That keeps manifests minimal, though pod-level circuit breaking and least-outstanding routing only take effect when individual backend endpoints are listed explicitly in `backends`.
+- **Sequential requests per TCP connection**: Restricting each TCP connection to one active request simplifies framing (no stream ID field in the 5-byte header) and backpressure handling, trading off multiplexing on a single socket.
+- **Isolated Prometheus registry and sync-on-scrape gauges**: Calling `syncGauges()` on `/metrics` and state transitions guarantees gauge accuracy without a background polling loop, and an isolated registry keeps parallel tests free of global metric collisions.
+- **Non-blocking SSE observer via JSON unmarshaling**: Inspecting each `data:` line adds small CPU overhead to streaming responses in exchange for accurate TTFT, inter-token latency, and tokens/sec histograms without modifying backends.
+- **Direct `yaml.v3` dependency**: `gopkg.in/yaml.v3` (`KnownFields(true)`) was adopted in `v0.7.1` to reject unknown configuration keys strictly and handle nested YAML reliably, replacing the initial hand-written subset parser.

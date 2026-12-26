@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
+## [v1.0.0] - 2026-12-25
+
+### Added
+- `docs/benchmarks/chaos-20261226T045741Z.json` and `docs/benchmarks/chaos-load-20261226T045741Z.{json,csv}`: real `kind` chaos run deleting 4 `fakebackend` pods across 2 replicas every 6s (`202` ok, `71x 503`, `1x 502`).
+- `README.md`: complete problem statement, Mermaid architecture diagram, quickstart, configuration/metrics/protocol reference, benchmark table backed strictly by `docs/benchmarks/`, and explicit limitations.
+- `docs/requirements.md`: added M10 final documentation entry.
+
+### Changed
+- `docs/design.md`: finalized component responsibilities, HTTP/TCP request lifecycle, failure modes and handling, and design tradeoffs.
+- `go.mod`: promoted `gopkg.in/yaml.v3` to a direct dependency via `go mod tidy`.
+
 ## [v0.10.0] - 2026-12-25
 
 ### Added
