@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.10.0] - 2026-12-25
+
+### Added
+- `internal/loadgen` and `cmd/loadgen`: `topology` metadata (`target_process`, `gateway_addr`, `backend_addrs`) recorded in every JSON and CSV report.
+- `scripts/chaos.sh`, `scripts/bench-vllm.sh`, and `scripts/bench-llamacpp.sh`.
+- Refreshed `docs/benchmarks/fakebackend-gateway-20rps.{json,csv}` from a real run recording full topology and machine specs.
+
 ## [v0.9.0] - 2026-12-25
 
 ### Added
