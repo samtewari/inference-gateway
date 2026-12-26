@@ -40,3 +40,11 @@ When an in-flight slot is released, ownership transfers directly to the highest-
 `internal/router` manages a `Pool` of backends tracking outstanding request counts, latency EWMA, active health status, and per-backend circuit breakers. Selection runs under a short mutex so checking availability, breaking ties by EWMA, and incrementing `outstanding` happen atomically without consuming probe slots on losing candidates.
 
 `internal/server` dispatches requests through the pool with jittered exponential backoff retries strictly before the first byte is written to the downstream response. Once streaming begins, any mid-stream disconnect records a breaker failure and terminates without retrying. `cmd/gateway` starts the active health checker and drains active streams via `http.Server.Shutdown` on `SIGTERM`.
+
+## Current Milestone (M4)
+
+`internal/metrics` registers Prometheus collectors on an isolated `*prometheus.Registry` to prevent global state collisions in tests. Circuit state gauges encode `closed=0`, `half_open=1`, and `open=2` per backend.
+
+`internal/server` attaches a non-blocking SSE line observer to the streaming copy loop. It records time-to-first-token on the first content delta, inter-token latency between consecutive content deltas, and mean tokens per second on completion, while continuing to flush every raw chunk downstream immediately.
+
+Operational endpoints `GET /metrics`, `GET /healthz`, and `GET /readyz` bypass the admission queue so scraping and probes remain responsive under saturation. Request handling emits structured JSON logs via `log/slog` carrying `request_id` on every line.
