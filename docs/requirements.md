@@ -72,3 +72,8 @@
 - `deploy/k8s/base` manifests: `Deployment` (requests/limits, `/healthz` liveness, `/readyz` readiness), `Service`, `ConfigMap`, `HorizontalPodAutoscaler`, and `PodDisruptionBudget`.
 - Kustomize overlays for `dev` and `kind` (adding `fakebackend` deployment and service for local testing).
 - `deploy/kind-config.yaml` and `scripts/kind-up.sh` to create a local kind cluster and deploy the stack.
+
+### M8: CI (`ci/github-actions`)
+- Run on `push` and `pull_request` to `main`.
+- Primary job checks `gofmt`, runs `go vet ./...`, `golangci-lint`, `go test -race -cover ./...`, builds all binaries, and builds both Docker image targets (`gateway` and `fakebackend`) with Go module caching.
+- Separate job executes `FuzzDecodeFrame` briefly (`-fuzztime=30s`).

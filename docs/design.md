@@ -66,3 +66,10 @@ Each SSE response is scanned line-by-line to capture time-to-first-token on the 
 `deploy/Dockerfile` uses a multi-stage Go builder (`CGO_ENABLED=0`) targeting `gcr.io/distroless/static:nonroot` with separate `fakebackend` and default `gateway` runtime stages.
 
 Kubernetes manifests follow a Kustomize base-and-overlay layout under `deploy/k8s/`. The base defines the gateway `Deployment` (non-root security context, resource requests/limits, `/healthz` and `/readyz` probes), `Service`, `ConfigMap`, `HorizontalPodAutoscaler`, and `PodDisruptionBudget`. The `dev` overlay runs a single replica with `IfNotPresent`, while the `kind` overlay deploys two gateway replicas and two `fakebackend` replicas so readiness and chaos pod deletions can be exercised locally.
+
+## Current Milestone (M8)
+
+`.github/workflows/ci.yml` defines three parallel jobs on `push` and `pull_request`:
+- `verify`: Go 1.23 with module caching running `gofmt`, `go vet`, `golangci-lint`, `go test -race -cover ./...`, and `make build`.
+- `docker`: builds both `gateway` and `fakebackend` targets from `deploy/Dockerfile` with `load: false`.
+- `fuzz`: runs `go test -fuzz=FuzzDecodeFrame -fuzztime=30s ./internal/wire` independently so fuzz runtime does not delay unit feedback.

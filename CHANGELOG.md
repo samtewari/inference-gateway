@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.9.0] - 2026-12-25
+
+### Added
+- `.github/workflows/ci.yml`: GitHub Actions CI with `verify` (`gofmt`, `go vet`, `golangci-lint`, `go test -race -cover`, `make build`), `docker` (multi-target build), and `fuzz` (`FuzzDecodeFrame`) jobs.
+
 ## [v0.8.0] - 2026-12-25
 
 ### Added
