@@ -17,6 +17,10 @@
 - `internal/metrics`: Prometheus instrumentation (M4).
 - `internal/wire`: length-prefixed binary TCP protocol (M5).
 
-## Current Milestone (M0)
+## Current Milestone (M1)
 
-Repository scaffold, build tooling, linter configuration, and baseline requirement and design documentation.
+`internal/config` parses a strict stdlib YAML subset and applies `GATEWAY_*` environment overrides before validating fields.
+
+`internal/fakebackend` provides a deterministic OpenAI-compatible HTTP handler shared by `cmd/fakebackend` and integration tests, supporting configurable TTFT, inter-token delay, token count, and seeded error injection.
+
+`internal/server` exposes `POST /v1/chat/completions`. For each request it assigns or preserves `X-Request-ID`, caps the request body via `http.MaxBytesReader`, derives a timeout context from the incoming request context, forwards non-hop-by-hop headers upstream, and copies upstream bytes back while flushing after every chunk for SSE responses.

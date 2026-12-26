@@ -23,3 +23,12 @@
 - NFR-04: Test coverage above 75 percent across `internal/`.
 - NFR-05: All public behavior is documented in `docs/`.
 - NFR-06: Benchmark figures are derived solely from real runs stored in `docs/benchmarks/`.
+
+## Milestone Notes
+
+### M1: Core Proxy (`feat/core-proxy`)
+- Covers FR-01 through FR-05 and FR-12 (initial configuration subset).
+- Request body limit defaults to 1 MiB and returns `413` when exceeded.
+- Request timeout defaults to 60s and returns `504` when exceeded before headers are written.
+- Request ID header defaults to `X-Request-ID`; generated as UUID v4 if absent.
+- `fakebackend` serves `POST /v1/chat/completions`, `GET /v1/models`, and `GET /health`.
