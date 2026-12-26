@@ -48,3 +48,9 @@ When an in-flight slot is released, ownership transfers directly to the highest-
 `internal/server` attaches a non-blocking SSE line observer to the streaming copy loop. It records time-to-first-token on the first content delta, inter-token latency between consecutive content deltas, and mean tokens per second on completion, while continuing to flush every raw chunk downstream immediately.
 
 Operational endpoints `GET /metrics`, `GET /healthz`, and `GET /readyz` bypass the admission queue so scraping and probes remain responsive under saturation. Request handling emits structured JSON logs via `log/slog` carrying `request_id` on every line.
+
+## Current Milestone (M5)
+
+`internal/wire` implements a length-prefixed binary frame codec (`uint32` big-endian payload length + `uint8` message type + payload) and a concurrent TCP server. Each connection disables Nagle (`TCP_NODELAY`), enables TCP keepalive, applies per-operation read/write deadlines and an idle timeout, and routes outbound frames through a bounded channel drained by a dedicated writer goroutine.
+
+If a slow client allows the outbound buffer to stay full past the write deadline, the server cancels the active request and closes the connection rather than blocking indefinitely. When configured via `tcp.listen_addr` (`GATEWAY_TCP_LISTEN_ADDR`), `cmd/gateway` starts the TCP listener alongside the HTTP server and adapts `TypeRequest` frames through the HTTP handler so admission control, routing, resilience, and metrics remain unified.

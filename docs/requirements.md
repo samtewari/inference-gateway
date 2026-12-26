@@ -53,3 +53,10 @@
 - Expose Prometheus metrics at `GET /metrics`: queue depth, in-flight requests, queue wait latency histogram, time to first token histogram, inter-token latency histogram, end-to-end request latency histogram, tokens per second histogram, upstream errors counter by class, and circuit breaker state gauge per backend.
 - Expose `GET /healthz` returning `200` when the process is alive and `GET /readyz` returning `200` when at least one backend is eligible for routing or `503` otherwise.
 - Emit structured JSON logs via `log/slog` with `request_id` on every request-scoped log line.
+
+### M5: TCP Framed Protocol (`feat/tcp-protocol`)
+- Provide an optional second listener speaking a length-prefixed binary protocol over raw TCP: 4-byte big-endian payload length, 1-byte message type, payload bytes.
+- Message types: `request` (`0x01`), `token_chunk` (`0x02`), `end` (`0x03`), `error` (`0x04`), `ping` (`0x05`), `pong` (`0x06`).
+- Enforce read/write deadlines, idle timeout, TCP keepalive, `TCP_NODELAY`, max frame size, and bounded per-connection write buffer backpressure.
+- Include fuzz test for decoder, round-trip property test, partial-read test, and slow-client test.
+- Document wire format and state machine in `docs/protocol.md` and provide `scripts/capture.sh` using `tcpdump`.
