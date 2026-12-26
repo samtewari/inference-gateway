@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.7.1] - 2026-12-25
+
+### Changed
+- `internal/config`: replaced the hand-written YAML subset parser with `gopkg.in/yaml.v3` (`KnownFields(true)`).
+
 ## [v0.7.0] - 2026-12-25
 
 ### Added
