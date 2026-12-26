@@ -120,6 +120,74 @@ func TestLoadMissingFile(t *testing.T) {
 	}
 }
 
+func TestLoadQueueConfigAndOverrides(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	content := strings.Join([]string{
+		"upstream_url: http://localhost:8000",
+		"queue:",
+		"  max_in_flight: 12",
+		"  max_depth: 24",
+		"  wait_timeout: 2s",
+		"  retry_after: 3s",
+	}, "\n")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Queue.MaxInFlight != 12 || cfg.Queue.MaxDepth != 24 || cfg.Queue.WaitTimeout != 2*time.Second || cfg.Queue.RetryAfter != 3*time.Second {
+		t.Fatalf("unexpected queue config: %+v", cfg.Queue)
+	}
+	t.Setenv("GATEWAY_QUEUE_MAX_IN_FLIGHT", "32")
+	t.Setenv("GATEWAY_QUEUE_MAX_DEPTH", "0")
+	t.Setenv("GATEWAY_QUEUE_WAIT_TIMEOUT", "500ms")
+	t.Setenv("GATEWAY_QUEUE_RETRY_AFTER", "2s")
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load with env: %v", err)
+	}
+	if cfg.Queue.MaxInFlight != 32 || cfg.Queue.MaxDepth != 0 || cfg.Queue.WaitTimeout != 500*time.Millisecond || cfg.Queue.RetryAfter != 2*time.Second {
+		t.Fatalf("unexpected queue env overrides: %+v", cfg.Queue)
+	}
+}
+
+func TestLoadQueueErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		env  map[string]string
+	}{
+		{name: "queue not map", yaml: "upstream_url: http://localhost:8000\nqueue: bad\n"},
+		{name: "unknown queue field", yaml: "upstream_url: http://localhost:8000\nqueue:\n  nope: 1\n"},
+		{name: "zero max_in_flight", yaml: "upstream_url: http://localhost:8000\nqueue:\n  max_in_flight: 0\n"},
+		{name: "negative max_depth", yaml: "upstream_url: http://localhost:8000\nqueue:\n  max_depth: -1\n"},
+		{name: "zero wait_timeout", yaml: "upstream_url: http://localhost:8000\nqueue:\n  wait_timeout: 0s\n"},
+		{name: "zero retry_after", yaml: "upstream_url: http://localhost:8000\nqueue:\n  retry_after: 0s\n"},
+		{name: "bad env in flight", yaml: "upstream_url: http://localhost:8000\n", env: map[string]string{"GATEWAY_QUEUE_MAX_IN_FLIGHT": "x"}},
+		{name: "bad env depth", yaml: "upstream_url: http://localhost:8000\n", env: map[string]string{"GATEWAY_QUEUE_MAX_DEPTH": "x"}},
+		{name: "bad env wait", yaml: "upstream_url: http://localhost:8000\n", env: map[string]string{"GATEWAY_QUEUE_WAIT_TIMEOUT": "x"}},
+		{name: "bad env retry", yaml: "upstream_url: http://localhost:8000\n", env: map[string]string{"GATEWAY_QUEUE_RETRY_AFTER": "x"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.yaml), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			if _, err := Load(path); err == nil {
+				t.Fatalf("expected error, got nil")
+			}
+		})
+	}
+}
+
 func TestParseSimpleYAMLNestedAndSeq(t *testing.T) {
 	raw := []byte(strings.Join([]string{
 		"queue:",
