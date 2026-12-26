@@ -48,3 +48,8 @@
 - Perform active HTTP health checks and passive circuit-breaker ejection on consecutive failures, with half-open probing after `open_duration`.
 - Retry with full-jitter exponential backoff only when a failure occurs before the first byte is written to the client; never retry after streaming starts.
 - Drain in-flight SSE streams gracefully on `SIGTERM` within `shutdown_timeout`.
+
+### M4: Observability (`feat/metrics`)
+- Expose Prometheus metrics at `GET /metrics`: queue depth, in-flight requests, queue wait latency histogram, time to first token histogram, inter-token latency histogram, end-to-end request latency histogram, tokens per second histogram, upstream errors counter by class, and circuit breaker state gauge per backend.
+- Expose `GET /healthz` returning `200` when the process is alive and `GET /readyz` returning `200` when at least one backend is eligible for routing or `503` otherwise.
+- Emit structured JSON logs via `log/slog` with `request_id` on every request-scoped log line.
