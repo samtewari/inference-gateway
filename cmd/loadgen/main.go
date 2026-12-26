@@ -1,0 +1,67 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/samtewari/inference-gateway/internal/loadgen"
+)
+
+func main() {
+	target := flag.String("url", "http://127.0.0.1:8080/v1/chat/completions", "target chat completions URL")
+	rps := flag.Float64("rps", 10, "target requests per second")
+	duration := flag.Duration("duration", 10*time.Second, "measurement duration")
+	warmup := flag.Duration("warmup", 2*time.Second, "warmup duration")
+	concurrency := flag.Int("concurrency", 64, "maximum concurrent in-flight requests")
+	promptTokens := flag.Int("prompt-tokens", 32, "synthetic prompt length in words")
+	outputTokens := flag.Int("output-tokens", 16, "requested max_tokens")
+	model := flag.String("model", "fake-model", "model name")
+	priority := flag.String("priority", "", "optional X-Priority header value")
+	timeout := flag.Duration("timeout", 30*time.Second, "per-request timeout")
+	seed := flag.Int64("seed", 1, "RNG seed")
+	outDir := flag.String("out-dir", "docs/benchmarks", "directory for JSON and CSV output")
+	name := flag.String("name", "", "output file base name (defaults to loadgen-<timestamp>)")
+	flag.Parse()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	report, err := loadgen.Run(ctx, loadgen.Config{
+		TargetURL:      *target,
+		TargetRPS:      *rps,
+		Duration:       *duration,
+		Warmup:         *warmup,
+		ConcurrencyCap: *concurrency,
+		PromptTokens:   *promptTokens,
+		OutputTokens:   *outputTokens,
+		Model:          *model,
+		Priority:       *priority,
+		RequestTimeout: *timeout,
+		Seed:           *seed,
+	})
+	if err != nil {
+		log.Fatalf("loadgen: %v", err)
+	}
+
+	base := *name
+	if base == "" {
+		base = "loadgen-" + report.Timestamp.UTC().Format("20060102T150405Z")
+	}
+	jsonPath := filepath.Join(*outDir, base+".json")
+	csvPath := filepath.Join(*outDir, base+".csv")
+	if err := loadgen.WriteJSON(jsonPath, report); err != nil {
+		log.Fatalf("write json: %v", err)
+	}
+	if err := loadgen.WriteCSV(csvPath, report); err != nil {
+		log.Fatalf("write csv: %v", err)
+	}
+	fmt.Println(loadgen.FormatSummary(report))
+	fmt.Printf("json=%s csv=%s\n", jsonPath, csvPath)
+}

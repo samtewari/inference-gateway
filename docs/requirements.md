@@ -60,3 +60,9 @@
 - Enforce read/write deadlines, idle timeout, TCP keepalive, `TCP_NODELAY`, max frame size, and bounded per-connection write buffer backpressure.
 - Include fuzz test for decoder, round-trip property test, partial-read test, and slow-client test.
 - Document wire format and state machine in `docs/protocol.md` and provide `scripts/capture.sh` using `tcpdump`.
+
+### M6: Load Generator (`feat/loadgen`)
+- Generate open-loop Poisson arrivals at a target RPS with configurable prompt length, output token length, concurrency cap, warmup duration, and measurement duration.
+- Exclude warmup requests from reported metrics while warming connections and backend paths.
+- Report achieved RPS, total/succeeded/errored/dropped counts, error rate overall and by HTTP status (or error class), p50/p90/p95/p99 end-to-end latency, p50/p99 time to first token, and mean tokens per second.
+- Include machine specifications alongside every saved JSON and CSV report written to `docs/benchmarks/`.

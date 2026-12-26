@@ -54,3 +54,9 @@ Operational endpoints `GET /metrics`, `GET /healthz`, and `GET /readyz` bypass t
 `internal/wire` implements a length-prefixed binary frame codec (`uint32` big-endian payload length + `uint8` message type + payload) and a concurrent TCP server. Each connection disables Nagle (`TCP_NODELAY`), enables TCP keepalive, applies per-operation read/write deadlines and an idle timeout, and routes outbound frames through a bounded channel drained by a dedicated writer goroutine.
 
 If a slow client allows the outbound buffer to stay full past the write deadline, the server cancels the active request and closes the connection rather than blocking indefinitely. When configured via `tcp.listen_addr` (`GATEWAY_TCP_LISTEN_ADDR`), `cmd/gateway` starts the TCP listener alongside the HTTP server and adapts `TypeRequest` frames through the HTTP handler so admission control, routing, resilience, and metrics remain unified.
+
+## Current Milestone (M6)
+
+`internal/loadgen` schedules requests according to an open-loop Poisson arrival process (`-ln(1-U)/target_rps`) with a seeded RNG. Unlike closed-loop workers, arrivals remain independent of backend latency; when active requests reach `concurrency_cap`, excess arrivals are recorded as dropped rather than delaying future scheduled arrivals.
+
+Each SSE response is scanned line-by-line to capture time-to-first-token on the first content delta and total streamed tokens. `Report` aggregates nearest-rank percentiles across the measurement window (excluding warmup), computes achieved RPS over the configured duration, attaches host hardware and OS specs, and writes both JSON and CSV artifacts.
