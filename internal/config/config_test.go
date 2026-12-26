@@ -188,45 +188,6 @@ func TestLoadQueueErrors(t *testing.T) {
 	}
 }
 
-func TestParseSimpleYAMLNestedAndSeq(t *testing.T) {
-	raw := []byte(strings.Join([]string{
-		"queue:",
-		"  max_depth: 16",
-		"  timeout: 2s",
-		"backends:",
-		"  - url: http://b1:8000",
-		"    weight: 1",
-		"  - url: http://b2:8000",
-		"tags:",
-		"  - alpha",
-		"  - 'beta''s'",
-		"empty_section:",
-	}, "\n"))
-	m, err := parseSimpleYAML(raw)
-	if err != nil {
-		t.Fatalf("parseSimpleYAML: %v", err)
-	}
-	q, ok := m["queue"].(map[string]any)
-	if !ok || q["max_depth"] != "16" || q["timeout"] != "2s" {
-		t.Fatalf("unexpected queue: %#v", m["queue"])
-	}
-	bs, ok := m["backends"].([]any)
-	if !ok || len(bs) != 2 {
-		t.Fatalf("unexpected backends: %#v", m["backends"])
-	}
-	b0, ok := bs[0].(map[string]any)
-	if !ok || b0["url"] != "http://b1:8000" || b0["weight"] != "1" {
-		t.Fatalf("unexpected backend[0]: %#v", bs[0])
-	}
-	tags, ok := m["tags"].([]any)
-	if !ok || len(tags) != 2 || tags[0] != "alpha" || tags[1] != "beta's" {
-		t.Fatalf("unexpected tags: %#v", m["tags"])
-	}
-	if m["empty_section"] != "" {
-		t.Fatalf("unexpected empty_section: %#v", m["empty_section"])
-	}
-}
-
 func TestLoadBackendsHealthRetryConfig(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")

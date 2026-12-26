@@ -19,7 +19,7 @@
 
 ## Current Milestone (M1)
 
-`internal/config` parses a strict stdlib YAML subset and applies `GATEWAY_*` environment overrides before validating fields.
+`internal/config` decodes YAML configuration with `gopkg.in/yaml.v3` (`KnownFields(true)`) and applies `GATEWAY_*` environment overrides before validating fields.
 
 `internal/fakebackend` provides a deterministic OpenAI-compatible HTTP handler shared by `cmd/fakebackend` and integration tests, supporting configurable TTFT, inter-token delay, token count, and seeded error injection.
 
