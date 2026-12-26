@@ -19,14 +19,18 @@ type Config struct {
 	ErrorStatus     int
 	Model           string
 	Seed            int64
+	FailFirst       int64
+	DisconnectAfter int
 }
 
 type Backend struct {
-	cfg     Config
-	mu      sync.Mutex
-	rng     *rand.Rand
-	counter atomic.Int64
-	mux     *http.ServeMux
+	cfg          Config
+	mu           sync.Mutex
+	rng          *rand.Rand
+	counter      atomic.Int64
+	requests     atomic.Int64
+	healthStatus atomic.Int32
+	mux          *http.ServeMux
 }
 
 func New(cfg Config) *Backend {
@@ -47,10 +51,19 @@ func New(cfg Config) *Backend {
 		rng: rand.New(rand.NewSource(cfg.Seed)),
 		mux: http.NewServeMux(),
 	}
+	b.healthStatus.Store(http.StatusOK)
 	b.mux.HandleFunc("POST /v1/chat/completions", b.handleChatCompletions)
 	b.mux.HandleFunc("GET /v1/models", b.handleModels)
 	b.mux.HandleFunc("GET /health", b.handleHealth)
 	return b
+}
+
+func (b *Backend) SetHealthStatus(code int) {
+	b.healthStatus.Store(int32(code))
+}
+
+func (b *Backend) RequestCount() int64 {
+	return b.requests.Load()
 }
 
 func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +143,7 @@ func sleepCtx(w http.ResponseWriter, r *http.Request, d time.Duration) bool {
 }
 
 func (b *Backend) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+	reqNum := b.requests.Add(1)
 	var req chatRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		w.Header().Set("Content-Type", "application/json")
@@ -137,7 +151,7 @@ func (b *Backend) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 		_, _ = fmt.Fprintf(w, `{"error":{"message":"invalid json: %s"}}`, err.Error())
 		return
 	}
-	if b.shouldError() {
+	if (b.cfg.FailFirst > 0 && reqNum <= b.cfg.FailFirst) || b.shouldError() {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(b.cfg.ErrorStatus)
 		_, _ = fmt.Fprintf(w, `{"error":{"message":"injected error","code":%d}}`, b.cfg.ErrorStatus)
@@ -217,6 +231,14 @@ func (b *Backend) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		flusher.Flush()
+		if b.cfg.DisconnectAfter > 0 && i+1 >= b.cfg.DisconnectAfter {
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+				}
+			}
+			return
+		}
 	}
 
 	stop := "stop"
@@ -249,6 +271,12 @@ func (b *Backend) handleModels(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (b *Backend) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	code := int(b.healthStatus.Load())
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"status":"ok"}`))
+	w.WriteHeader(code)
+	if code >= 200 && code < 300 {
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+		return
+	}
+	_, _ = w.Write([]byte(`{"status":"unhealthy"}`))
 }
