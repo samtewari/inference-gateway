@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/samtewari/inference-gateway/internal/config"
+	"github.com/samtewari/inference-gateway/internal/queue"
 	"github.com/samtewari/inference-gateway/internal/server"
 )
 
@@ -23,11 +24,22 @@ func main() {
 		log.Fatalf("load config: %v", err)
 	}
 
+	limiter, err := queue.New(queue.Config{
+		MaxInFlight: cfg.Queue.MaxInFlight,
+		MaxDepth:    cfg.Queue.MaxDepth,
+		WaitTimeout: cfg.Queue.WaitTimeout,
+		RetryAfter:  cfg.Queue.RetryAfter,
+	})
+	if err != nil {
+		log.Fatalf("init queue limiter: %v", err)
+	}
+
 	handler, err := server.New(server.Config{
 		UpstreamURL:         cfg.UpstreamURL,
 		MaxRequestBodyBytes: cfg.MaxRequestBodyBytes,
 		RequestTimeout:      cfg.RequestTimeout,
 		RequestIDHeader:     cfg.RequestIDHeader,
+		Limiter:             limiter,
 	})
 	if err != nil {
 		log.Fatalf("init server: %v", err)
