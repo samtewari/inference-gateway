@@ -1,64 +1,69 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 type BackendConfig struct {
-	Name       string
-	URL        string
-	HealthPath string
+	Name       string `yaml:"name"`
+	URL        string `yaml:"url"`
+	HealthPath string `yaml:"health_path"`
 }
 
 type HealthConfig struct {
-	CheckInterval     time.Duration
-	CheckTimeout      time.Duration
-	FailureThreshold  int
-	OpenDuration      time.Duration
-	HalfOpenMaxProbes int
+	CheckInterval     time.Duration `yaml:"check_interval"`
+	CheckTimeout      time.Duration `yaml:"check_timeout"`
+	FailureThreshold  int           `yaml:"failure_threshold"`
+	OpenDuration      time.Duration `yaml:"open_duration"`
+	HalfOpenMaxProbes int           `yaml:"half_open_max_probes"`
 }
 
 type RetryConfig struct {
-	MaxAttempts int
-	BaseBackoff time.Duration
-	MaxBackoff  time.Duration
+	MaxAttempts int           `yaml:"max_attempts"`
+	BaseBackoff time.Duration `yaml:"base_backoff"`
+	MaxBackoff  time.Duration `yaml:"max_backoff"`
 }
 
 type QueueConfig struct {
-	MaxInFlight int
-	MaxDepth    int
-	WaitTimeout time.Duration
-	RetryAfter  time.Duration
+	MaxInFlight int           `yaml:"max_in_flight"`
+	MaxDepth    int           `yaml:"max_depth"`
+	WaitTimeout time.Duration `yaml:"wait_timeout"`
+	RetryAfter  time.Duration `yaml:"retry_after"`
 }
 
 type TCPConfig struct {
-	ListenAddr      string
-	MaxFrameSize    uint32
-	ReadTimeout     time.Duration
-	WriteTimeout    time.Duration
-	IdleTimeout     time.Duration
-	KeepAlivePeriod time.Duration
-	WriteBufferSize int
+	ListenAddr      string        `yaml:"listen_addr"`
+	MaxFrameSize    uint32        `yaml:"max_frame_size"`
+	ReadTimeout     time.Duration `yaml:"read_timeout"`
+	WriteTimeout    time.Duration `yaml:"write_timeout"`
+	IdleTimeout     time.Duration `yaml:"idle_timeout"`
+	KeepAlivePeriod time.Duration `yaml:"keepalive_period"`
+	WriteBufferSize int           `yaml:"write_buffer_size"`
 }
 
 type Config struct {
-	ListenAddr          string
-	UpstreamURL         string
-	Backends            []BackendConfig
-	MaxRequestBodyBytes int64
-	RequestTimeout      time.Duration
-	ShutdownTimeout     time.Duration
-	RequestIDHeader     string
-	EWMAAlpha           float64
-	Queue               QueueConfig
-	Health              HealthConfig
-	Retry               RetryConfig
-	TCP                 TCPConfig
+	ListenAddr          string          `yaml:"listen_addr"`
+	UpstreamURL         string          `yaml:"upstream_url"`
+	Backends            []BackendConfig `yaml:"backends"`
+	MaxRequestBodyBytes int64           `yaml:"max_request_body_bytes"`
+	RequestTimeout      time.Duration   `yaml:"request_timeout"`
+	ShutdownTimeout     time.Duration   `yaml:"shutdown_timeout"`
+	RequestIDHeader     string          `yaml:"request_id_header"`
+	EWMAAlpha           float64         `yaml:"ewma_alpha"`
+	Queue               QueueConfig     `yaml:"queue"`
+	Health              HealthConfig    `yaml:"health"`
+	Retry               RetryConfig     `yaml:"retry"`
+	TCP                 TCPConfig       `yaml:"tcp"`
 }
 
 func Default() Config {
@@ -119,287 +124,14 @@ func Load(path string) (Config, error) {
 }
 
 func applyYAML(cfg *Config, data []byte) error {
-	raw, err := parseSimpleYAML(data)
-	if err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
-	for k, v := range raw {
-		switch k {
-		case "listen_addr":
-			s, err := asString(k, v)
-			if err != nil {
-				return err
-			}
-			cfg.ListenAddr = s
-		case "upstream_url":
-			s, err := asString(k, v)
-			if err != nil {
-				return err
-			}
-			cfg.UpstreamURL = s
-		case "max_request_body_bytes":
-			n, err := asInt64(k, v)
-			if err != nil {
-				return err
-			}
-			cfg.MaxRequestBodyBytes = n
-		case "request_timeout":
-			d, err := asDuration(k, v)
-			if err != nil {
-				return err
-			}
-			cfg.RequestTimeout = d
-		case "shutdown_timeout":
-			d, err := asDuration(k, v)
-			if err != nil {
-				return err
-			}
-			cfg.ShutdownTimeout = d
-		case "request_id_header":
-			s, err := asString(k, v)
-			if err != nil {
-				return err
-			}
-			cfg.RequestIDHeader = s
-		case "ewma_alpha":
-			f, err := asFloat64(k, v)
-			if err != nil {
-				return err
-			}
-			cfg.EWMAAlpha = f
-		case "backends":
-			bs, err := parseBackendsYAML(v)
-			if err != nil {
-				return err
-			}
-			cfg.Backends = bs
-		case "queue":
-			if err := applyQueueYAML(&cfg.Queue, v); err != nil {
-				return err
-			}
-		case "health":
-			if err := applyHealthYAML(&cfg.Health, v); err != nil {
-				return err
-			}
-		case "retry":
-			if err := applyRetryYAML(&cfg.Retry, v); err != nil {
-				return err
-			}
-		case "tcp":
-			if err := applyTCPYAML(&cfg.TCP, v); err != nil {
-				return err
-			}
-		default:
-			return fmt.Errorf("unknown field %q", k)
-		}
-	}
-	return nil
-}
-
-func applyTCPYAML(t *TCPConfig, v any) error {
-	m, ok := v.(map[string]any)
-	if !ok {
-		return fmt.Errorf("tcp must be a mapping")
-	}
-	for k, val := range m {
-		switch k {
-		case "listen_addr":
-			s, err := asString("tcp."+k, val)
-			if err != nil {
-				return err
-			}
-			t.ListenAddr = s
-		case "max_frame_size":
-			n, err := asInt64("tcp."+k, val)
-			if err != nil {
-				return err
-			}
-			if n <= 0 {
-				return fmt.Errorf("tcp.max_frame_size must be positive")
-			}
-			t.MaxFrameSize = uint32(n)
-		case "read_timeout":
-			d, err := asDuration("tcp."+k, val)
-			if err != nil {
-				return err
-			}
-			t.ReadTimeout = d
-		case "write_timeout":
-			d, err := asDuration("tcp."+k, val)
-			if err != nil {
-				return err
-			}
-			t.WriteTimeout = d
-		case "idle_timeout":
-			d, err := asDuration("tcp."+k, val)
-			if err != nil {
-				return err
-			}
-			t.IdleTimeout = d
-		case "keepalive_period":
-			d, err := asDuration("tcp."+k, val)
-			if err != nil {
-				return err
-			}
-			t.KeepAlivePeriod = d
-		case "write_buffer_size":
-			n, err := asInt64("tcp."+k, val)
-			if err != nil {
-				return err
-			}
-			t.WriteBufferSize = int(n)
-		default:
-			return fmt.Errorf("unknown field %q", "tcp."+k)
-		}
-	}
-	return nil
-}
-
-func parseBackendsYAML(v any) ([]BackendConfig, error) {
-	seq, ok := v.([]any)
-	if !ok {
-		return nil, fmt.Errorf("backends must be a sequence")
-	}
-	out := make([]BackendConfig, 0, len(seq))
-	for _, entry := range seq {
-		m, ok := entry.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("each backend entry must be a mapping")
-		}
-		var b BackendConfig
-		for k, val := range m {
-			s, err := asString("backends."+k, val)
-			if err != nil {
-				return nil, err
-			}
-			switch k {
-			case "name":
-				b.Name = s
-			case "url":
-				b.URL = s
-			case "health_path":
-				b.HealthPath = s
-			default:
-				return nil, fmt.Errorf("unknown field %q", "backends."+k)
-			}
-		}
-		if b.HealthPath == "" {
-			b.HealthPath = "/health"
-		}
-		out = append(out, b)
-	}
-	return out, nil
-}
-
-func applyHealthYAML(h *HealthConfig, v any) error {
-	m, ok := v.(map[string]any)
-	if !ok {
-		return fmt.Errorf("health must be a mapping")
-	}
-	for k, val := range m {
-		switch k {
-		case "check_interval":
-			d, err := asDuration("health."+k, val)
-			if err != nil {
-				return err
-			}
-			h.CheckInterval = d
-		case "check_timeout":
-			d, err := asDuration("health."+k, val)
-			if err != nil {
-				return err
-			}
-			h.CheckTimeout = d
-		case "failure_threshold":
-			n, err := asInt64("health."+k, val)
-			if err != nil {
-				return err
-			}
-			h.FailureThreshold = int(n)
-		case "open_duration":
-			d, err := asDuration("health."+k, val)
-			if err != nil {
-				return err
-			}
-			h.OpenDuration = d
-		case "half_open_max_probes":
-			n, err := asInt64("health."+k, val)
-			if err != nil {
-				return err
-			}
-			h.HalfOpenMaxProbes = int(n)
-		default:
-			return fmt.Errorf("unknown field %q", "health."+k)
-		}
-	}
-	return nil
-}
-
-func applyRetryYAML(r *RetryConfig, v any) error {
-	m, ok := v.(map[string]any)
-	if !ok {
-		return fmt.Errorf("retry must be a mapping")
-	}
-	for k, val := range m {
-		switch k {
-		case "max_attempts":
-			n, err := asInt64("retry."+k, val)
-			if err != nil {
-				return err
-			}
-			r.MaxAttempts = int(n)
-		case "base_backoff":
-			d, err := asDuration("retry."+k, val)
-			if err != nil {
-				return err
-			}
-			r.BaseBackoff = d
-		case "max_backoff":
-			d, err := asDuration("retry."+k, val)
-			if err != nil {
-				return err
-			}
-			r.MaxBackoff = d
-		default:
-			return fmt.Errorf("unknown field %q", "retry."+k)
-		}
-	}
-	return nil
-}
-
-func applyQueueYAML(q *QueueConfig, v any) error {
-	m, ok := v.(map[string]any)
-	if !ok {
-		return fmt.Errorf("queue must be a mapping")
-	}
-	for k, val := range m {
-		switch k {
-		case "max_in_flight":
-			n, err := asInt64("queue."+k, val)
-			if err != nil {
-				return err
-			}
-			q.MaxInFlight = int(n)
-		case "max_depth":
-			n, err := asInt64("queue."+k, val)
-			if err != nil {
-				return err
-			}
-			q.MaxDepth = int(n)
-		case "wait_timeout":
-			d, err := asDuration("queue."+k, val)
-			if err != nil {
-				return err
-			}
-			q.WaitTimeout = d
-		case "retry_after":
-			d, err := asDuration("queue."+k, val)
-			if err != nil {
-				return err
-			}
-			q.RetryAfter = d
-		default:
-			return fmt.Errorf("unknown field %q", "queue."+k)
+	for i := range cfg.Backends {
+		if cfg.Backends[i].HealthPath == "" {
+			cfg.Backends[i].HealthPath = "/health"
 		}
 	}
 	return nil
@@ -590,48 +322,4 @@ func validateHTTPURL(field, raw string) error {
 		return fmt.Errorf("%s must be an http or https URL with a host", field)
 	}
 	return nil
-}
-
-func asString(field string, v any) (string, error) {
-	s, ok := v.(string)
-	if !ok {
-		return "", fmt.Errorf("%s must be a string", field)
-	}
-	return s, nil
-}
-
-func asInt64(field string, v any) (int64, error) {
-	s, err := asString(field, v)
-	if err != nil {
-		return 0, err
-	}
-	n, err := strconv.ParseInt(s, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("%s must be an integer: %w", field, err)
-	}
-	return n, nil
-}
-
-func asFloat64(field string, v any) (float64, error) {
-	s, err := asString(field, v)
-	if err != nil {
-		return 0, err
-	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		return 0, fmt.Errorf("%s must be a float: %w", field, err)
-	}
-	return f, nil
-}
-
-func asDuration(field string, v any) (time.Duration, error) {
-	s, err := asString(field, v)
-	if err != nil {
-		return 0, err
-	}
-	d, err := time.ParseDuration(s)
-	if err != nil {
-		return 0, fmt.Errorf("%s must be a duration: %w", field, err)
-	}
-	return d, nil
 }
