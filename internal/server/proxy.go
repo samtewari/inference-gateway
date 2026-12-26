@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/samtewari/inference-gateway/internal/health"
+	"github.com/samtewari/inference-gateway/internal/metrics"
 	"github.com/samtewari/inference-gateway/internal/queue"
 	"github.com/samtewari/inference-gateway/internal/router"
 )
@@ -38,6 +40,8 @@ type Config struct {
 	Limiter             *queue.Limiter
 	Pool                *router.Pool
 	Retry               router.RetryConfig
+	Metrics             *metrics.Metrics
+	Logger              *slog.Logger
 }
 
 type Server struct {
@@ -45,6 +49,7 @@ type Server struct {
 	pool   *router.Pool
 	client *http.Client
 	mux    *http.ServeMux
+	logger *slog.Logger
 }
 
 func New(cfg Config) (*Server, error) {
@@ -76,14 +81,60 @@ func New(cfg Config) (*Server, error) {
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
+	}
 	s := &Server{
 		cfg:    cfg,
 		pool:   pool,
 		client: &http.Client{Transport: transport},
 		mux:    http.NewServeMux(),
+		logger: logger,
 	}
 	s.mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
+	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
+	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
+	if cfg.Metrics != nil {
+		s.mux.Handle("GET /metrics", http.HandlerFunc(s.handleMetrics))
+	}
 	return s, nil
+}
+
+func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"status":"ok"}`))
+}
+
+func (s *Server) handleReadyz(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if s.pool.HasHealthy() {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ready"}`))
+		return
+	}
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = w.Write([]byte(`{"status":"not_ready"}`))
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	s.syncGauges()
+	s.cfg.Metrics.Handler().ServeHTTP(w, r)
+}
+
+func (s *Server) syncGauges() {
+	if s.cfg.Metrics == nil {
+		return
+	}
+	if s.cfg.Limiter != nil {
+		st := s.cfg.Limiter.Stats()
+		s.cfg.Metrics.QueueDepth.Set(float64(st.QueueDepth))
+		s.cfg.Metrics.InFlight.Set(float64(st.InFlight))
+	}
+	for _, b := range s.pool.Backends() {
+		s.cfg.Metrics.SetCircuitState(b.Name, b.State())
+	}
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -91,11 +142,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+	reqStart := time.Now()
 	reqID := strings.TrimSpace(r.Header.Get(s.cfg.RequestIDHeader))
 	if reqID == "" {
 		reqID = generateRequestID()
 	}
 	w.Header().Set(s.cfg.RequestIDHeader, reqID)
+	log := s.logger.With("request_id", reqID)
+	defer func() {
+		if s.cfg.Metrics != nil {
+			s.cfg.Metrics.ObserveRequestDuration(time.Since(reqStart))
+		}
+	}()
 
 	ctx := withRequestID(r.Context(), reqID)
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.RequestTimeout)
@@ -106,16 +164,24 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
+			log.Warn("request rejected", "status", http.StatusRequestEntityTooLarge, "reason", "body_too_large")
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
+		log.Warn("request rejected", "status", http.StatusBadRequest, "reason", "body_read_error")
 		http.Error(w, "failed to read request body", http.StatusBadRequest)
 		return
 	}
 
 	if s.cfg.Limiter != nil {
 		priority := queue.ParsePriority(r.Header.Get("X-Priority"))
+		waitStart := time.Now()
 		release, err := s.cfg.Limiter.Acquire(ctx, priority)
+		waitDur := time.Since(waitStart)
+		if s.cfg.Metrics != nil {
+			s.cfg.Metrics.ObserveQueueWait(waitDur)
+			s.syncGauges()
+		}
 		if err != nil {
 			if errors.Is(err, queue.ErrQueueFull) {
 				secs := int(math.Ceil(s.cfg.Limiter.RetryAfter().Seconds()))
@@ -123,20 +189,27 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 					secs = 1
 				}
 				w.Header().Set("Retry-After", strconv.Itoa(secs))
+				log.Warn("request rejected", "status", http.StatusTooManyRequests, "reason", "queue_full")
 				http.Error(w, "queue full", http.StatusTooManyRequests)
 				return
 			}
 			if errors.Is(err, queue.ErrQueueTimeout) {
+				log.Warn("request rejected", "status", http.StatusServiceUnavailable, "reason", "queue_timeout")
 				http.Error(w, "queue wait timeout", http.StatusServiceUnavailable)
 				return
 			}
 			if errors.Is(err, context.DeadlineExceeded) {
+				log.Warn("request rejected", "status", http.StatusGatewayTimeout, "reason", "deadline_exceeded")
 				http.Error(w, "upstream timeout", http.StatusGatewayTimeout)
 				return
 			}
+			log.Info("request canceled while queued")
 			return
 		}
-		defer release()
+		defer func() {
+			release()
+			s.syncGauges()
+		}()
 	}
 
 	tried := make(map[string]struct{})
@@ -146,6 +219,10 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	for attempt := 0; attempt < s.cfg.Retry.MaxAttempts; attempt++ {
 		if ctx.Err() != nil {
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
+				if s.cfg.Metrics != nil {
+					s.cfg.Metrics.IncUpstreamError("timeout")
+				}
+				log.Warn("request timed out", "status", http.StatusGatewayTimeout)
 				http.Error(w, "upstream timeout", http.StatusGatewayTimeout)
 			}
 			return
@@ -154,6 +231,10 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 			delay := router.BackoffDelay(attempt-1, s.cfg.Retry, nil)
 			if !router.SleepWithContext(ctx, delay) {
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
+					if s.cfg.Metrics != nil {
+						s.cfg.Metrics.IncUpstreamError("timeout")
+					}
+					log.Warn("request timed out during backoff", "status", http.StatusGatewayTimeout)
 					http.Error(w, "upstream timeout", http.StatusGatewayTimeout)
 				}
 				return
@@ -167,6 +248,10 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		sel, err := s.pool.Pick(exclude)
 		if err != nil {
 			if attempt == 0 {
+				if s.cfg.Metrics != nil {
+					s.cfg.Metrics.IncUpstreamError("no_healthy")
+				}
+				log.Warn("no healthy backend", "status", http.StatusServiceUnavailable)
 				http.Error(w, "no healthy backend available", http.StatusServiceUnavailable)
 				return
 			}
@@ -174,12 +259,15 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		tried[sel.Backend.Name] = struct{}{}
 
-		wroteAny, status, msg, retryable := s.forwardAttempt(ctx, w, r, reqID, bodyBytes, sel)
+		wroteAny, status, msg, retryable := s.forwardAttempt(ctx, w, r, reqID, bodyBytes, sel, log)
+		s.syncGauges()
 		if wroteAny {
+			log.Info("request completed", "backend", sel.Backend.Name, "status", status, "attempt", attempt+1)
 			return
 		}
 		if !retryable {
 			if status > 0 && r.Context().Err() == nil {
+				log.Warn("request failed", "backend", sel.Backend.Name, "status", status, "attempt", attempt+1)
 				http.Error(w, msg, status)
 			}
 			return
@@ -189,6 +277,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Context().Err() == nil {
+		log.Warn("request exhausted retries", "status", lastStatus)
 		http.Error(w, lastMsg, lastStatus)
 	}
 }
@@ -200,6 +289,7 @@ func (s *Server) forwardAttempt(
 	reqID string,
 	bodyBytes []byte,
 	sel *router.Selection,
+	log *slog.Logger,
 ) (bool, int, string, bool) {
 	start := time.Now()
 	target := *sel.Backend.URL
@@ -221,12 +311,21 @@ func (s *Server) forwardAttempt(
 	if err != nil {
 		if r.Context().Err() != nil {
 			sel.ReleaseNeutral()
+			log.Info("client canceled request", "backend", sel.Backend.Name)
 			return false, 0, "", false
 		}
 		sel.RecordFailure()
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if s.cfg.Metrics != nil {
+				s.cfg.Metrics.IncUpstreamError("timeout")
+			}
+			log.Warn("upstream timeout", "backend", sel.Backend.Name, "error", err)
 			return false, http.StatusGatewayTimeout, "upstream timeout", false
 		}
+		if s.cfg.Metrics != nil {
+			s.cfg.Metrics.IncUpstreamError("connect")
+		}
+		log.Warn("upstream connect error", "backend", sel.Backend.Name, "error", err)
 		return false, http.StatusBadGateway, "upstream error", true
 	}
 	defer resp.Body.Close()
@@ -234,6 +333,10 @@ func (s *Server) forwardAttempt(
 	if resp.StatusCode >= http.StatusInternalServerError {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		sel.RecordFailure()
+		if s.cfg.Metrics != nil {
+			s.cfg.Metrics.IncUpstreamError("status_5xx")
+		}
+		log.Warn("upstream 5xx", "backend", sel.Backend.Name, "status", resp.StatusCode)
 		return false, resp.StatusCode, "upstream error", true
 	}
 
@@ -247,10 +350,18 @@ func (s *Server) forwardAttempt(
 		flusher.Flush()
 	}
 
+	var obs *sseObserver
+	if isSSE && s.cfg.Metrics != nil {
+		obs = newSSEObserver(start, time.Now, s.cfg.Metrics.ObserveTTFT, s.cfg.Metrics.ObserveInterToken)
+	}
+
 	buf := make([]byte, streamBufferSize)
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
+			if obs != nil {
+				obs.Write(buf[:n])
+			}
 			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
 				sel.ReleaseNeutral()
 				return true, resp.StatusCode, "", false
@@ -260,12 +371,22 @@ func (s *Server) forwardAttempt(
 			}
 		}
 		if readErr != nil {
+			if obs != nil {
+				obs.Flush()
+				if obs.Tokens() > 0 {
+					s.cfg.Metrics.ObserveTokensPerSecond(obs.TokensPerSecond(time.Now()))
+				}
+			}
 			if errors.Is(readErr, io.EOF) {
 				sel.RecordSuccess(time.Since(start))
 			} else if r.Context().Err() != nil {
 				sel.ReleaseNeutral()
 			} else {
 				sel.RecordFailure()
+				if s.cfg.Metrics != nil {
+					s.cfg.Metrics.IncUpstreamError("mid_stream")
+				}
+				log.Warn("upstream mid-stream error", "backend", sel.Backend.Name, "error", readErr)
 			}
 			return true, resp.StatusCode, "", false
 		}
