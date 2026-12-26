@@ -60,3 +60,9 @@ If a slow client allows the outbound buffer to stay full past the write deadline
 `internal/loadgen` schedules requests according to an open-loop Poisson arrival process (`-ln(1-U)/target_rps`) with a seeded RNG. Unlike closed-loop workers, arrivals remain independent of backend latency; when active requests reach `concurrency_cap`, excess arrivals are recorded as dropped rather than delaying future scheduled arrivals.
 
 Each SSE response is scanned line-by-line to capture time-to-first-token on the first content delta and total streamed tokens. `Report` aggregates nearest-rank percentiles across the measurement window (excluding warmup), computes achieved RPS over the configured duration, attaches host hardware and OS specs, and writes both JSON and CSV artifacts.
+
+## Current Milestone (M7)
+
+`deploy/Dockerfile` uses a multi-stage Go builder (`CGO_ENABLED=0`) targeting `gcr.io/distroless/static:nonroot` with separate `fakebackend` and default `gateway` runtime stages.
+
+Kubernetes manifests follow a Kustomize base-and-overlay layout under `deploy/k8s/`. The base defines the gateway `Deployment` (non-root security context, resource requests/limits, `/healthz` and `/readyz` probes), `Service`, `ConfigMap`, `HorizontalPodAutoscaler`, and `PodDisruptionBudget`. The `dev` overlay runs a single replica with `IfNotPresent`, while the `kind` overlay deploys two gateway replicas and two `fakebackend` replicas so readiness and chaos pod deletions can be exercised locally.
