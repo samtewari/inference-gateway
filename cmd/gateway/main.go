@@ -11,7 +11,9 @@ import (
 	"syscall"
 
 	"github.com/samtewari/inference-gateway/internal/config"
+	"github.com/samtewari/inference-gateway/internal/health"
 	"github.com/samtewari/inference-gateway/internal/queue"
+	"github.com/samtewari/inference-gateway/internal/router"
 	"github.com/samtewari/inference-gateway/internal/server"
 )
 
@@ -24,6 +26,36 @@ func main() {
 		log.Fatalf("load config: %v", err)
 	}
 
+	eff := cfg.EffectiveBackends()
+	backendCfgs := make([]router.BackendConfig, len(eff))
+	for i, b := range eff {
+		backendCfgs[i] = router.BackendConfig{
+			Name:       b.Name,
+			URL:        b.URL,
+			HealthPath: b.HealthPath,
+		}
+	}
+
+	pool, err := router.NewPool(backendCfgs, health.BreakerConfig{
+		FailureThreshold:  cfg.Health.FailureThreshold,
+		OpenDuration:      cfg.Health.OpenDuration,
+		HalfOpenMaxProbes: cfg.Health.HalfOpenMaxProbes,
+	}, cfg.EWMAAlpha)
+	if err != nil {
+		log.Fatalf("init backend pool: %v", err)
+	}
+
+	targets := make([]health.Target, 0, pool.Len())
+	for _, b := range pool.Backends() {
+		backend := b
+		targets = append(targets, health.Target{
+			URL:         backend.HealthURL,
+			OnHealthy:   func() { backend.SetActiveHealthy(true) },
+			OnUnhealthy: func() { backend.SetActiveHealthy(false) },
+		})
+	}
+	checker := health.NewChecker(targets, cfg.Health.CheckInterval, cfg.Health.CheckTimeout, nil)
+
 	limiter, err := queue.New(queue.Config{
 		MaxInFlight: cfg.Queue.MaxInFlight,
 		MaxDepth:    cfg.Queue.MaxDepth,
@@ -35,11 +67,16 @@ func main() {
 	}
 
 	handler, err := server.New(server.Config{
-		UpstreamURL:         cfg.UpstreamURL,
 		MaxRequestBodyBytes: cfg.MaxRequestBodyBytes,
 		RequestTimeout:      cfg.RequestTimeout,
 		RequestIDHeader:     cfg.RequestIDHeader,
 		Limiter:             limiter,
+		Pool:                pool,
+		Retry: router.RetryConfig{
+			MaxAttempts: cfg.Retry.MaxAttempts,
+			BaseBackoff: cfg.Retry.BaseBackoff,
+			MaxBackoff:  cfg.Retry.MaxBackoff,
+		},
 	})
 	if err != nil {
 		log.Fatalf("init server: %v", err)
@@ -53,6 +90,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	checkerCtx, stopChecker := context.WithCancel(context.Background())
+	checker.Start(checkerCtx)
+
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
@@ -60,10 +100,16 @@ func main() {
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			log.Printf("shutdown error: %v", err)
 		}
+		stopChecker()
+		checker.Wait()
 	}()
 
 	log.Printf("inference-gateway listening on %s", cfg.ListenAddr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		stopChecker()
+		checker.Wait()
 		log.Fatalf("listen: %v", err)
 	}
+	stopChecker()
+	checker.Wait()
 }
