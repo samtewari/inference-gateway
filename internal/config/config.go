@@ -36,6 +36,16 @@ type QueueConfig struct {
 	RetryAfter  time.Duration
 }
 
+type TCPConfig struct {
+	ListenAddr      string
+	MaxFrameSize    uint32
+	ReadTimeout     time.Duration
+	WriteTimeout    time.Duration
+	IdleTimeout     time.Duration
+	KeepAlivePeriod time.Duration
+	WriteBufferSize int
+}
+
 type Config struct {
 	ListenAddr          string
 	UpstreamURL         string
@@ -48,6 +58,7 @@ type Config struct {
 	Queue               QueueConfig
 	Health              HealthConfig
 	Retry               RetryConfig
+	TCP                 TCPConfig
 }
 
 func Default() Config {
@@ -75,6 +86,14 @@ func Default() Config {
 			MaxAttempts: 3,
 			BaseBackoff: 50 * time.Millisecond,
 			MaxBackoff:  1 * time.Second,
+		},
+		TCP: TCPConfig{
+			MaxFrameSize:    1 << 20,
+			ReadTimeout:     10 * time.Second,
+			WriteTimeout:    10 * time.Second,
+			IdleTimeout:     60 * time.Second,
+			KeepAlivePeriod: 30 * time.Second,
+			WriteBufferSize: 32,
 		},
 	}
 }
@@ -166,8 +185,71 @@ func applyYAML(cfg *Config, data []byte) error {
 			if err := applyRetryYAML(&cfg.Retry, v); err != nil {
 				return err
 			}
+		case "tcp":
+			if err := applyTCPYAML(&cfg.TCP, v); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("unknown field %q", k)
+		}
+	}
+	return nil
+}
+
+func applyTCPYAML(t *TCPConfig, v any) error {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return fmt.Errorf("tcp must be a mapping")
+	}
+	for k, val := range m {
+		switch k {
+		case "listen_addr":
+			s, err := asString("tcp."+k, val)
+			if err != nil {
+				return err
+			}
+			t.ListenAddr = s
+		case "max_frame_size":
+			n, err := asInt64("tcp."+k, val)
+			if err != nil {
+				return err
+			}
+			if n <= 0 {
+				return fmt.Errorf("tcp.max_frame_size must be positive")
+			}
+			t.MaxFrameSize = uint32(n)
+		case "read_timeout":
+			d, err := asDuration("tcp."+k, val)
+			if err != nil {
+				return err
+			}
+			t.ReadTimeout = d
+		case "write_timeout":
+			d, err := asDuration("tcp."+k, val)
+			if err != nil {
+				return err
+			}
+			t.WriteTimeout = d
+		case "idle_timeout":
+			d, err := asDuration("tcp."+k, val)
+			if err != nil {
+				return err
+			}
+			t.IdleTimeout = d
+		case "keepalive_period":
+			d, err := asDuration("tcp."+k, val)
+			if err != nil {
+				return err
+			}
+			t.KeepAlivePeriod = d
+		case "write_buffer_size":
+			n, err := asInt64("tcp."+k, val)
+			if err != nil {
+				return err
+			}
+			t.WriteBufferSize = int(n)
+		default:
+			return fmt.Errorf("unknown field %q", "tcp."+k)
 		}
 	}
 	return nil
@@ -393,6 +475,9 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		}
 		cfg.Backends = bs
 	}
+	if v, ok := lookup("GATEWAY_TCP_LISTEN_ADDR"); ok {
+		cfg.TCP.ListenAddr = v
+	}
 	return nil
 }
 
@@ -471,6 +556,24 @@ func (c Config) Validate() error {
 	}
 	if c.Retry.MaxBackoff < c.Retry.BaseBackoff {
 		return fmt.Errorf("retry.max_backoff must be >= retry.base_backoff")
+	}
+	if c.TCP.MaxFrameSize == 0 {
+		return fmt.Errorf("tcp.max_frame_size must be positive")
+	}
+	if c.TCP.ReadTimeout <= 0 {
+		return fmt.Errorf("tcp.read_timeout must be positive")
+	}
+	if c.TCP.WriteTimeout <= 0 {
+		return fmt.Errorf("tcp.write_timeout must be positive")
+	}
+	if c.TCP.IdleTimeout <= 0 {
+		return fmt.Errorf("tcp.idle_timeout must be positive")
+	}
+	if c.TCP.KeepAlivePeriod <= 0 {
+		return fmt.Errorf("tcp.keepalive_period must be positive")
+	}
+	if c.TCP.WriteBufferSize <= 0 {
+		return fmt.Errorf("tcp.write_buffer_size must be positive")
 	}
 	return nil
 }

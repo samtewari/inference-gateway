@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.6.0] - 2026-12-25
+
+### Added
+- `internal/wire`: length-prefixed binary TCP frame codec, fuzz test, round-trip property test, partial-read test, and concurrent TCP server with keepalive, `TCP_NODELAY`, deadlines, idle timeout, and bounded write-buffer backpressure.
+- `internal/config`: `tcp` YAML configuration section and `GATEWAY_TCP_LISTEN_ADDR` override.
+- `cmd/gateway`: optional second TCP wire listener bridged to the HTTP proxy pipeline.
+- `docs/protocol.md` and `scripts/capture.sh` for protocol documentation and `tcpdump` capture.
+
 ## [v0.5.0] - 2026-12-25
 
 ### Added

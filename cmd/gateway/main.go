@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -16,6 +17,7 @@ import (
 	"github.com/samtewari/inference-gateway/internal/queue"
 	"github.com/samtewari/inference-gateway/internal/router"
 	"github.com/samtewari/inference-gateway/internal/server"
+	"github.com/samtewari/inference-gateway/internal/wire"
 )
 
 func main() {
@@ -103,24 +105,61 @@ func main() {
 	checkerCtx, stopChecker := context.WithCancel(context.Background())
 	checker.Start(checkerCtx)
 
+	tcpCtx, stopTCP := context.WithCancel(context.Background())
+	tcpDone := make(chan struct{})
+	if cfg.TCP.ListenAddr != "" {
+		ln, err := net.Listen("tcp", cfg.TCP.ListenAddr)
+		if err != nil {
+			stopTCP()
+			stopChecker()
+			checker.Wait()
+			logger.Error("tcp listen failed", "addr", cfg.TCP.ListenAddr, "error", err)
+			os.Exit(1)
+		}
+		tcpSrv := wire.NewServer(wire.ServerConfig{
+			MaxFrameSize:    cfg.TCP.MaxFrameSize,
+			ReadTimeout:     cfg.TCP.ReadTimeout,
+			WriteTimeout:    cfg.TCP.WriteTimeout,
+			IdleTimeout:     cfg.TCP.IdleTimeout,
+			KeepAlivePeriod: cfg.TCP.KeepAlivePeriod,
+			WriteBufferSize: cfg.TCP.WriteBufferSize,
+			Logger:          logger,
+		}, newWireHandler(handler))
+		logger.Info("tcp wire listener started", "addr", cfg.TCP.ListenAddr)
+		go func() {
+			defer close(tcpDone)
+			if err := tcpSrv.Serve(tcpCtx, ln); err != nil {
+				logger.Error("tcp server error", "error", err)
+			}
+		}()
+	} else {
+		close(tcpDone)
+	}
+
 	go func() {
 		<-ctx.Done()
+		stopTCP()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			logger.Error("shutdown error", "error", err)
 		}
+		<-tcpDone
 		stopChecker()
 		checker.Wait()
 	}()
 
 	logger.Info("inference-gateway listening", "addr", cfg.ListenAddr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		stopTCP()
+		<-tcpDone
 		stopChecker()
 		checker.Wait()
 		logger.Error("listen failed", "error", err)
 		os.Exit(1)
 	}
+	stopTCP()
+	<-tcpDone
 	stopChecker()
 	checker.Wait()
 }

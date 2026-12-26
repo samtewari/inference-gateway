@@ -277,6 +277,40 @@ func TestLoadBackendsHealthRetryConfig(t *testing.T) {
 	}
 }
 
+func TestLoadTCPConfigAndOverride(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	content := strings.Join([]string{
+		"upstream_url: http://127.0.0.1:8000",
+		"tcp:",
+		"  listen_addr: :9091",
+		"  max_frame_size: 4096",
+		"  read_timeout: 5s",
+		"  write_timeout: 6s",
+		"  idle_timeout: 20s",
+		"  keepalive_period: 15s",
+		"  write_buffer_size: 16",
+	}, "\n")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.TCP.ListenAddr != ":9091" || cfg.TCP.MaxFrameSize != 4096 || cfg.TCP.WriteBufferSize != 16 {
+		t.Fatalf("unexpected TCP config: %+v", cfg.TCP)
+	}
+	t.Setenv("GATEWAY_TCP_LISTEN_ADDR", ":9092")
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load env override: %v", err)
+	}
+	if cfg.TCP.ListenAddr != ":9092" {
+		t.Fatalf("TCP.ListenAddr = %q", cfg.TCP.ListenAddr)
+	}
+}
+
 func TestLoadBackendsHealthRetryErrors(t *testing.T) {
 	tests := []struct {
 		name string
@@ -291,6 +325,10 @@ func TestLoadBackendsHealthRetryErrors(t *testing.T) {
 		{name: "bad retry attempts", yaml: "upstream_url: http://a:8000\nretry:\n  max_attempts: 0\n"},
 		{name: "retry max lt base", yaml: "upstream_url: http://a:8000\nretry:\n  base_backoff: 100ms\n  max_backoff: 10ms\n"},
 		{name: "unknown retry field", yaml: "upstream_url: http://a:8000\nretry:\n  foo: 1\n"},
+		{name: "tcp not map", yaml: "upstream_url: http://a:8000\ntcp: bad\n"},
+		{name: "unknown tcp field", yaml: "upstream_url: http://a:8000\ntcp:\n  foo: 1\n"},
+		{name: "zero tcp frame size", yaml: "upstream_url: http://a:8000\ntcp:\n  max_frame_size: 0\n"},
+		{name: "zero tcp write buffer", yaml: "upstream_url: http://a:8000\ntcp:\n  write_buffer_size: 0\n"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
