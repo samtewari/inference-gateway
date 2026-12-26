@@ -1,0 +1,34 @@
+{
+  "timestamp": "2026-12-26T04:58:15.437302971Z",
+  "topology": {
+    "target_process": "gateway",
+    "gateway_addr": "127.0.0.1:8080",
+    "backend_addrs": [
+      "fakebackend:9000"
+    ]
+  },
+  "machine": {
+    "os": "linux",
+    "arch": "amd64",
+    "go_version": "go1.23.4",
+    "num_cpu": 16,
+    "hostname": "Sam",
+    "cpu_model": "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics",
+    "mem_total_kb": "7772344 kB",
+    "kernel": "6.6.87.2-microsoft-standard-WSL2"
+  },
+  "deleted_pods": [
+    "fakebackend-75dc7f88cd-928kk",
+    "fakebackend-75dc7f88cd-57zbz",
+    "fakebackend-75dc7f88cd-95hrq",
+    "fakebackend-75dc7f88cd-dlzsc"
+  ],
+  "recovery_seconds": 0,
+  "error_rate": 0.26277372262773724,
+  "error_by_status": {
+    "502": 1,
+    "503": 71
+  },
+  "achieved_rps": 6.733333333333333,
+  "loadgen_report": "docs/benchmarks/chaos-load-20261226T045741Z.json"
+}
