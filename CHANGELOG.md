@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.5.0] - 2026-12-25
+
+### Added
+- `internal/metrics`: Prometheus collectors for queue depth, in-flight requests, queue wait, TTFT, inter-token latency, end-to-end latency, tokens per second, upstream errors by class, and circuit state per backend.
+- `internal/server`: SSE token latency observer, `GET /metrics`, `GET /healthz`, `GET /readyz`, and structured JSON logging via `log/slog` with `request_id`.
+- `cmd/gateway`: structured JSON startup/shutdown logging and Prometheus metrics wiring.
+
 ## [v0.4.0] - 2026-12-25
 
 ### Added

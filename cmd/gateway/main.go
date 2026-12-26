@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -12,18 +12,21 @@ import (
 
 	"github.com/samtewari/inference-gateway/internal/config"
 	"github.com/samtewari/inference-gateway/internal/health"
+	"github.com/samtewari/inference-gateway/internal/metrics"
 	"github.com/samtewari/inference-gateway/internal/queue"
 	"github.com/samtewari/inference-gateway/internal/router"
 	"github.com/samtewari/inference-gateway/internal/server"
 )
 
 func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	cfgPath := flag.String("config", "", "path to YAML configuration file")
 	flag.Parse()
 
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
-		log.Fatalf("load config: %v", err)
+		logger.Error("load config failed", "error", err)
+		os.Exit(1)
 	}
 
 	eff := cfg.EffectiveBackends()
@@ -42,12 +45,15 @@ func main() {
 		HalfOpenMaxProbes: cfg.Health.HalfOpenMaxProbes,
 	}, cfg.EWMAAlpha)
 	if err != nil {
-		log.Fatalf("init backend pool: %v", err)
+		logger.Error("init backend pool failed", "error", err)
+		os.Exit(1)
 	}
 
+	m := metrics.New(nil)
 	targets := make([]health.Target, 0, pool.Len())
 	for _, b := range pool.Backends() {
 		backend := b
+		m.SetCircuitState(backend.Name, backend.State())
 		targets = append(targets, health.Target{
 			URL:         backend.HealthURL,
 			OnHealthy:   func() { backend.SetActiveHealthy(true) },
@@ -63,7 +69,8 @@ func main() {
 		RetryAfter:  cfg.Queue.RetryAfter,
 	})
 	if err != nil {
-		log.Fatalf("init queue limiter: %v", err)
+		logger.Error("init queue limiter failed", "error", err)
+		os.Exit(1)
 	}
 
 	handler, err := server.New(server.Config{
@@ -77,9 +84,12 @@ func main() {
 			BaseBackoff: cfg.Retry.BaseBackoff,
 			MaxBackoff:  cfg.Retry.MaxBackoff,
 		},
+		Metrics: m,
+		Logger:  logger,
 	})
 	if err != nil {
-		log.Fatalf("init server: %v", err)
+		logger.Error("init server failed", "error", err)
+		os.Exit(1)
 	}
 
 	srv := &http.Server{
@@ -98,17 +108,18 @@ func main() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
-			log.Printf("shutdown error: %v", err)
+			logger.Error("shutdown error", "error", err)
 		}
 		stopChecker()
 		checker.Wait()
 	}()
 
-	log.Printf("inference-gateway listening on %s", cfg.ListenAddr)
+	logger.Info("inference-gateway listening", "addr", cfg.ListenAddr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		stopChecker()
 		checker.Wait()
-		log.Fatalf("listen: %v", err)
+		logger.Error("listen failed", "error", err)
+		os.Exit(1)
 	}
 	stopChecker()
 	checker.Wait()
