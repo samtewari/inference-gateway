@@ -1,0 +1,10 @@
+bin/
+dist/
+coverage.out
+coverage.html
+*.test
+*.prof
+.env
+.DS_Store
+docs/captures/*.pcap
+docs/captures/*.pcapng
