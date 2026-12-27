@@ -14,7 +14,7 @@ spec:
       labels:
         app: inference-gateway
     spec:
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: 35
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -31,6 +31,10 @@ spec:
               containerPort: 8080
             - name: tcp-wire
               containerPort: 9091
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           readinessProbe:
             httpGet:
               path: /readyz
