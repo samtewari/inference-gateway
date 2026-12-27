@@ -53,6 +53,10 @@ type QueueConfig struct {
 	RetryAfter  time.Duration `yaml:"retry_after"`
 }
 
+type RoutingConfig struct {
+	Policy string `yaml:"policy"`
+}
+
 type ReadinessConfig struct {
 	RequireHealthyBackend bool `yaml:"require_healthy_backend"`
 }
@@ -83,6 +87,7 @@ type Config struct {
 	ShutdownTimeout     time.Duration     `yaml:"shutdown_timeout"`
 	RequestIDHeader     string            `yaml:"request_id_header"`
 	EWMAAlpha           float64           `yaml:"ewma_alpha"`
+	Routing             RoutingConfig     `yaml:"routing"`
 	Queue               QueueConfig       `yaml:"queue"`
 	Health              HealthConfig      `yaml:"health"`
 	Retry               RetryConfig       `yaml:"retry"`
@@ -101,6 +106,9 @@ func Default() Config {
 		ShutdownTimeout:     15 * time.Second,
 		RequestIDHeader:     "X-Request-ID",
 		EWMAAlpha:           0.2,
+		Routing: RoutingConfig{
+			Policy: "lor_ewma",
+		},
 		BackendsDNS: BackendsDNSConfig{
 			Scheme:          "http",
 			HealthPath:      "/health",
@@ -172,6 +180,9 @@ func applyYAML(cfg *Config, data []byte) error {
 		if cfg.Backends[i].HealthPath == "" {
 			cfg.Backends[i].HealthPath = "/health"
 		}
+	}
+	if cfg.Routing.Policy == "" {
+		cfg.Routing.Policy = "lor_ewma"
 	}
 	if cfg.BackendsDNS.Scheme == "" {
 		cfg.BackendsDNS.Scheme = "http"
@@ -275,6 +286,9 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		}
 		cfg.BackendsDNS.RefreshInterval = d
 	}
+	if v, ok := lookup("GATEWAY_ROUTING_POLICY"); ok {
+		cfg.Routing.Policy = strings.TrimSpace(v)
+	}
 	return nil
 }
 
@@ -341,6 +355,9 @@ func (c Config) Validate() error {
 	}
 	if c.EWMAAlpha <= 0 || c.EWMAAlpha > 1 {
 		return fmt.Errorf("ewma_alpha must be in (0, 1]")
+	}
+	if c.Routing.Policy != "lor_ewma" && c.Routing.Policy != "round_robin" {
+		return fmt.Errorf("routing.policy must be lor_ewma or round_robin")
 	}
 	if c.Queue.MaxInFlight <= 0 {
 		return fmt.Errorf("queue.max_in_flight must be positive")

@@ -115,12 +115,41 @@ func (s *Selection) ReleaseNeutral() {
 	}
 }
 
+const (
+	PolicyLOREWMA    = "lor_ewma"
+	PolicyRoundRobin = "round_robin"
+)
+
 type Pool struct {
 	mu                 sync.Mutex
 	backends           []*Backend
 	breakerCfg         health.BreakerConfig
 	ewmaAlpha          float64
 	maxEjectionPercent int
+	policy             string
+	rrCursor           int
+}
+
+func (p *Pool) SetPolicy(policy string) error {
+	if policy == "" {
+		policy = PolicyLOREWMA
+	}
+	if policy != PolicyLOREWMA && policy != PolicyRoundRobin {
+		return errors.New("unknown routing policy: " + policy)
+	}
+	p.mu.Lock()
+	p.policy = policy
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *Pool) Policy() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.policy == "" {
+		return PolicyLOREWMA
+	}
+	return p.policy
 }
 
 func (p *Pool) SetMaxEjectionPercent(pct int) {
@@ -326,6 +355,31 @@ func (p *Pool) Pick(exclude map[string]struct{}) (*Selection, error) {
 	var bestEWMA time.Duration
 
 	pickBest := func(allowOpen bool) {
+		if p.policy == PolicyRoundRobin && len(p.backends) > 0 {
+			n := len(p.backends)
+			for off := 0; off < n; off++ {
+				idx := (p.rrCursor + off) % n
+				b := p.backends[idx]
+				if b.IsDraining() {
+					continue
+				}
+				if exclude != nil {
+					if _, skip := exclude[b.Name]; skip {
+						continue
+					}
+				}
+				if !b.IsActiveHealthy() {
+					continue
+				}
+				if !allowOpen && !b.breaker.CanAllow() {
+					continue
+				}
+				best = b
+				p.rrCursor = (idx + 1) % n
+				return
+			}
+			return
+		}
 		for _, b := range p.backends {
 			if b.IsDraining() {
 				continue
