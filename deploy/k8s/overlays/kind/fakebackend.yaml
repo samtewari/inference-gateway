@@ -64,7 +64,7 @@ metadata:
   labels:
     app: fakebackend
 spec:
-  type: ClusterIP
+  clusterIP: None
   selector:
     app: fakebackend
   ports:
