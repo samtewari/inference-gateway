@@ -1,6 +1,6 @@
 # Example Service Level Objectives
 
-These are illustrative SLO definitions showing which gateway Prometheus metrics measure each target. No production SLO compliance claim is made.
+All values in this document are example targets and are not measured results. They illustrate which gateway Prometheus metrics measure each SLI; no production SLO compliance claim is made.
 
 | SLI | Metric / Query | Example Target |
 | --- | --- | --- |
