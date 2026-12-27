@@ -36,6 +36,9 @@ type Config struct {
 	UpstreamURL           string
 	MaxRequestBodyBytes   int64
 	RequestTimeout        time.Duration
+	FirstByteTimeout      time.Duration
+	StreamIdleTimeout     time.Duration
+	ValidateRequests      bool
 	RequestIDHeader       string
 	Transport             http.RoundTripper
 	Limiter               *queue.Limiter
@@ -199,6 +202,13 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read request body", http.StatusBadRequest)
 		return
 	}
+	if s.cfg.ValidateRequests {
+		if err := validateChatRequest(r, bodyBytes); err != nil {
+			log.Warn("request rejected", "status", http.StatusBadRequest, "reason", "invalid_request")
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
 
 	if s.cfg.Limiter != nil {
 		priority := queue.ParsePriority(r.Header.Get("X-Priority"))
@@ -334,8 +344,23 @@ func (s *Server) forwardAttempt(
 	target.Path = singleJoiningSlash(sel.Backend.URL.Path, r.URL.Path)
 	target.RawQuery = r.URL.RawQuery
 
-	upReq, err := http.NewRequestWithContext(ctx, r.Method, target.String(), bytes.NewReader(bodyBytes))
+	attemptCtx, cancelAttempt := context.WithCancel(ctx)
+	defer cancelAttempt()
+
+	var firstByteTimedOut atomic.Bool
+	var fbTimer *time.Timer
+	if s.cfg.FirstByteTimeout > 0 {
+		fbTimer = time.AfterFunc(s.cfg.FirstByteTimeout, func() {
+			firstByteTimedOut.Store(true)
+			cancelAttempt()
+		})
+	}
+
+	upReq, err := http.NewRequestWithContext(attemptCtx, r.Method, target.String(), bytes.NewReader(bodyBytes))
 	if err != nil {
+		if fbTimer != nil {
+			fbTimer.Stop()
+		}
 		sel.ReleaseNeutral()
 		return false, http.StatusInternalServerError, "failed to build upstream request", false
 	}
@@ -346,6 +371,9 @@ func (s *Server) forwardAttempt(
 	}
 
 	resp, err := s.client.Do(upReq)
+	if fbTimer != nil {
+		fbTimer.Stop()
+	}
 	if err != nil {
 		if r.Context().Err() != nil {
 			sel.ReleaseNeutral()
@@ -353,7 +381,7 @@ func (s *Server) forwardAttempt(
 			return false, 0, "", false
 		}
 		sel.RecordFailure()
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if firstByteTimedOut.Load() || errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			if s.cfg.Metrics != nil {
 				s.cfg.Metrics.IncUpstreamError("timeout")
 			}
@@ -393,10 +421,23 @@ func (s *Server) forwardAttempt(
 		obs = newSSEObserver(start, time.Now, s.cfg.Metrics.ObserveTTFT, s.cfg.Metrics.ObserveInterToken)
 	}
 
+	var idleTimedOut atomic.Bool
+	var idleTimer *time.Timer
+	if isSSE && s.cfg.StreamIdleTimeout > 0 {
+		idleTimer = time.AfterFunc(s.cfg.StreamIdleTimeout, func() {
+			idleTimedOut.Store(true)
+			cancelAttempt()
+		})
+		defer idleTimer.Stop()
+	}
+
 	buf := make([]byte, streamBufferSize)
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
+			if idleTimer != nil {
+				idleTimer.Reset(s.cfg.StreamIdleTimeout)
+			}
 			if obs != nil {
 				obs.Write(buf[:n])
 			}
@@ -421,10 +462,22 @@ func (s *Server) forwardAttempt(
 				sel.ReleaseNeutral()
 			} else {
 				sel.RecordFailure()
-				if s.cfg.Metrics != nil {
-					s.cfg.Metrics.IncUpstreamError("mid_stream")
+				errClass := "mid_stream"
+				errMsg := `data: {"error":{"message":"upstream stream error","type":"upstream_error"}}` + "\n\n"
+				if idleTimedOut.Load() {
+					errClass = "stream_idle_timeout"
+					errMsg = `data: {"error":{"message":"upstream stream idle timeout","type":"timeout"}}` + "\n\n"
 				}
-				log.Warn("upstream mid-stream error", "backend", sel.Backend.Name, "error", readErr)
+				if s.cfg.Metrics != nil {
+					s.cfg.Metrics.IncUpstreamError(errClass)
+				}
+				if isSSE {
+					_, _ = w.Write([]byte(errMsg))
+					if flusher != nil {
+						flusher.Flush()
+					}
+				}
+				log.Warn("upstream mid-stream error", "backend", sel.Backend.Name, "error", readErr, "class", errClass)
 			}
 			return true, resp.StatusCode, "", false
 		}

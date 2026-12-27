@@ -57,6 +57,10 @@ type ReadinessConfig struct {
 	RequireHealthyBackend bool `yaml:"require_healthy_backend"`
 }
 
+type ValidationConfig struct {
+	Strict bool `yaml:"strict"`
+}
+
 type TCPConfig struct {
 	ListenAddr      string        `yaml:"listen_addr"`
 	MaxFrameSize    uint32        `yaml:"max_frame_size"`
@@ -74,6 +78,8 @@ type Config struct {
 	BackendsDNS         BackendsDNSConfig `yaml:"backends_dns"`
 	MaxRequestBodyBytes int64             `yaml:"max_request_body_bytes"`
 	RequestTimeout      time.Duration     `yaml:"request_timeout"`
+	FirstByteTimeout    time.Duration     `yaml:"first_byte_timeout"`
+	StreamIdleTimeout   time.Duration     `yaml:"stream_idle_timeout"`
 	ShutdownTimeout     time.Duration     `yaml:"shutdown_timeout"`
 	RequestIDHeader     string            `yaml:"request_id_header"`
 	EWMAAlpha           float64           `yaml:"ewma_alpha"`
@@ -81,6 +87,7 @@ type Config struct {
 	Health              HealthConfig      `yaml:"health"`
 	Retry               RetryConfig       `yaml:"retry"`
 	Readiness           ReadinessConfig   `yaml:"readiness"`
+	Validation          ValidationConfig  `yaml:"validation"`
 	TCP                 TCPConfig         `yaml:"tcp"`
 }
 
@@ -89,6 +96,8 @@ func Default() Config {
 		ListenAddr:          ":8080",
 		MaxRequestBodyBytes: 1 << 20,
 		RequestTimeout:      60 * time.Second,
+		FirstByteTimeout:    30 * time.Second,
+		StreamIdleTimeout:   30 * time.Second,
 		ShutdownTimeout:     15 * time.Second,
 		RequestIDHeader:     "X-Request-ID",
 		EWMAAlpha:           0.2,
@@ -118,6 +127,9 @@ func Default() Config {
 			BudgetRatio:      0.10,
 			BudgetWindow:     10 * time.Second,
 			BudgetMinRetries: intPtr(3),
+		},
+		Validation: ValidationConfig{
+			Strict: true,
 		},
 		TCP: TCPConfig{
 			MaxFrameSize:    1 << 20,
@@ -314,6 +326,12 @@ func (c Config) Validate() error {
 	}
 	if c.RequestTimeout <= 0 {
 		return fmt.Errorf("request_timeout must be positive")
+	}
+	if c.FirstByteTimeout <= 0 {
+		return fmt.Errorf("first_byte_timeout must be positive")
+	}
+	if c.StreamIdleTimeout <= 0 {
+		return fmt.Errorf("stream_idle_timeout must be positive")
 	}
 	if c.ShutdownTimeout <= 0 {
 		return fmt.Errorf("shutdown_timeout must be positive")
