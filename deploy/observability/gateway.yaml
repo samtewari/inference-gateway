@@ -1,0 +1,32 @@
+listen_addr: ":8080"
+backends:
+  - name: fakebackend-1
+    url: http://fakebackend-1:9000
+    health_path: /health
+  - name: fakebackend-2
+    url: http://fakebackend-2:9000
+    health_path: /health
+queue:
+  max_in_flight: 64
+  max_depth: 256
+  wait_timeout: 5s
+  retry_after: 1s
+health:
+  check_interval: 5s
+  check_timeout: 2s
+  failure_threshold: 3
+  open_duration: 10s
+  half_open_max_probes: 1
+  max_ejection_percent: 50
+retry:
+  max_attempts: 3
+  base_backoff: 50ms
+  max_backoff: 1s
+  budget_ratio: 0.10
+  budget_window: 10s
+readiness:
+  require_healthy_backend: false
+validation:
+  strict: true
+tcp:
+  listen_addr: ":9091"
