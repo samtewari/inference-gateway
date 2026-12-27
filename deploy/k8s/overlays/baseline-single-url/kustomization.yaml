@@ -1,0 +1,75 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - fakebackend.yaml
+images:
+  - name: inference-gateway
+    newName: inference-gateway
+    newTag: kind
+patches:
+  - target:
+      kind: ConfigMap
+      name: inference-gateway-config
+    patch: |
+      - op: replace
+        path: /data/config.yaml
+        value: |
+          listen_addr: ":8080"
+          max_request_body_bytes: 1048576
+          request_timeout: 60s
+          shutdown_timeout: 15s
+          request_id_header: X-Request-ID
+          ewma_alpha: 0.2
+          backends:
+            - name: backend-0
+              url: http://fakebackend:9000
+              health_path: /health
+          queue:
+            max_in_flight: 64
+            max_depth: 256
+            wait_timeout: 5s
+            retry_after: 1s
+          health:
+            check_interval: 5s
+            check_timeout: 2s
+            failure_threshold: 3
+            open_duration: 10s
+            half_open_max_probes: 1
+            max_ejection_percent: 0
+          retry:
+            max_attempts: 3
+            base_backoff: 50ms
+            max_backoff: 1s
+          readiness:
+            require_healthy_backend: true
+          validation:
+            strict: false
+          tcp:
+            listen_addr: ":9091"
+            max_frame_size: 1048576
+            read_timeout: 10s
+            write_timeout: 10s
+            idle_timeout: 60s
+            keepalive_period: 30s
+            write_buffer_size: 32
+  - target:
+      kind: Deployment
+      name: inference-gateway
+    patch: |
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never
+  - target:
+      kind: Service
+      name: inference-gateway
+    patch: |
+      - op: replace
+        path: /spec/type
+        value: NodePort
+      - op: add
+        path: /spec/ports/0/nodePort
+        value: 30080
+      - op: add
+        path: /spec/ports/1/nodePort
+        value: 30091
