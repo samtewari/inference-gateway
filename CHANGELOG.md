@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## [v1.6.0] - 2026-12-27
+
+### Added
+- `cmd/loadgen` and `internal/loadgen`: `-prompt-file`, `-max-tokens`, and `total_content_chunks` counting actual streamed delta content chunks.
+
+### Changed
+- `scripts/bench-llamacpp.sh`: reads `LLAMA_SERVER_BIN` and `MODEL_PATH`, runs two `llama-server` instances with documented `--parallel` and `--ctx-size`, stages outputs to prevent partial writes, and records `/metrics` backend traffic share.
+- `scripts/bench-vllm.sh`: stages outputs to prevent partial writes and records GPU model and `nvidia-smi` snapshot alongside every result.
+
 ## [v1.5.0] - 2026-12-27
 
 ### Added
