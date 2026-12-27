@@ -164,6 +164,7 @@ func (s *Server) syncGauges() {
 	}
 	for _, b := range s.pool.Backends() {
 		s.cfg.Metrics.SetCircuitState(b.Name, b.State())
+		s.cfg.Metrics.SetBackendInFlight(b.Name, b.Outstanding())
 	}
 }
 
@@ -225,12 +226,18 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 				if secs < 1 {
 					secs = 1
 				}
+				if s.cfg.Metrics != nil {
+					s.cfg.Metrics.IncQueueRejection("queue_full")
+				}
 				w.Header().Set("Retry-After", strconv.Itoa(secs))
 				log.Warn("request rejected", "status", http.StatusTooManyRequests, "reason", "queue_full")
 				http.Error(w, "queue full", http.StatusTooManyRequests)
 				return
 			}
 			if errors.Is(err, queue.ErrQueueTimeout) {
+				if s.cfg.Metrics != nil {
+					s.cfg.Metrics.IncQueueRejection("queue_timeout")
+				}
 				log.Warn("request rejected", "status", http.StatusServiceUnavailable, "reason", "queue_timeout")
 				http.Error(w, "queue wait timeout", http.StatusServiceUnavailable)
 				return
@@ -307,15 +314,15 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		tried[sel.Backend.Name] = struct{}{}
 
-		wroteAny, status, msg, retryable := s.forwardAttempt(ctx, w, r, reqID, bodyBytes, sel, log)
+		wroteAny, status, msg, retryable, ttft := s.forwardAttempt(ctx, w, r, reqID, bodyBytes, sel, log)
 		s.syncGauges()
 		if wroteAny {
-			log.Info("request completed", "backend", sel.Backend.Name, "status", status, "attempt", attempt+1)
+			log.Info("request completed", "backend", sel.Backend.Name, "status", status, "attempt", attempt+1, "ttft_ms", float64(ttft)/float64(time.Millisecond))
 			return
 		}
 		if !retryable {
 			if status > 0 && r.Context().Err() == nil {
-				log.Warn("request failed", "backend", sel.Backend.Name, "status", status, "attempt", attempt+1)
+				log.Warn("request failed", "backend", sel.Backend.Name, "status", status, "attempt", attempt+1, "ttft_ms", float64(ttft)/float64(time.Millisecond))
 				http.Error(w, msg, status)
 			}
 			return
@@ -338,8 +345,9 @@ func (s *Server) forwardAttempt(
 	bodyBytes []byte,
 	sel *router.Selection,
 	log *slog.Logger,
-) (bool, int, string, bool) {
+) (bool, int, string, bool, time.Duration) {
 	start := time.Now()
+	prevState := sel.Backend.State()
 	target := *sel.Backend.URL
 	target.Path = singleJoiningSlash(sel.Backend.URL.Path, r.URL.Path)
 	target.RawQuery = r.URL.RawQuery
@@ -362,7 +370,7 @@ func (s *Server) forwardAttempt(
 			fbTimer.Stop()
 		}
 		sel.ReleaseNeutral()
-		return false, http.StatusInternalServerError, "failed to build upstream request", false
+		return false, http.StatusInternalServerError, "failed to build upstream request", false, 0
 	}
 	copyHeaders(upReq.Header, r.Header)
 	upReq.Header.Set(s.cfg.RequestIDHeader, reqID)
@@ -378,21 +386,26 @@ func (s *Server) forwardAttempt(
 		if r.Context().Err() != nil {
 			sel.ReleaseNeutral()
 			log.Info("client canceled request", "backend", sel.Backend.Name)
-			return false, 0, "", false
+			return false, 0, "", false, 0
 		}
 		sel.RecordFailure()
+		if s.cfg.Metrics != nil && prevState != health.StateOpen && sel.Backend.State() == health.StateOpen {
+			s.cfg.Metrics.IncEjection(sel.Backend.Name)
+		}
 		if firstByteTimedOut.Load() || errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			if s.cfg.Metrics != nil {
 				s.cfg.Metrics.IncUpstreamError("timeout")
+				s.cfg.Metrics.ObserveBackendRequest(sel.Backend.Name, http.StatusGatewayTimeout, time.Since(start))
 			}
 			log.Warn("upstream timeout", "backend", sel.Backend.Name, "error", err)
-			return false, http.StatusGatewayTimeout, "upstream timeout", false
+			return false, http.StatusGatewayTimeout, "upstream timeout", false, 0
 		}
 		if s.cfg.Metrics != nil {
 			s.cfg.Metrics.IncUpstreamError("connect")
+			s.cfg.Metrics.ObserveBackendRequest(sel.Backend.Name, http.StatusBadGateway, time.Since(start))
 		}
 		log.Warn("upstream connect error", "backend", sel.Backend.Name, "error", err)
-		return false, http.StatusBadGateway, "upstream error", true
+		return false, http.StatusBadGateway, "upstream error", true, 0
 	}
 	defer resp.Body.Close()
 
@@ -401,9 +414,13 @@ func (s *Server) forwardAttempt(
 		sel.RecordFailure()
 		if s.cfg.Metrics != nil {
 			s.cfg.Metrics.IncUpstreamError("status_5xx")
+			s.cfg.Metrics.ObserveBackendRequest(sel.Backend.Name, resp.StatusCode, time.Since(start))
+			if prevState != health.StateOpen && sel.Backend.State() == health.StateOpen {
+				s.cfg.Metrics.IncEjection(sel.Backend.Name)
+			}
 		}
 		log.Warn("upstream 5xx", "backend", sel.Backend.Name, "status", resp.StatusCode)
-		return false, resp.StatusCode, "upstream error", true
+		return false, resp.StatusCode, "upstream error", true, 0
 	}
 
 	copyHeaders(w.Header(), resp.Header)
@@ -443,21 +460,31 @@ func (s *Server) forwardAttempt(
 			}
 			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
 				sel.ReleaseNeutral()
-				return true, resp.StatusCode, "", false
+				var ttft time.Duration
+				if obs != nil {
+					ttft = obs.TTFT()
+				}
+				return true, resp.StatusCode, "", false, ttft
 			}
 			if isSSE && flusher != nil {
 				flusher.Flush()
 			}
 		}
 		if readErr != nil {
+			var ttft time.Duration
 			if obs != nil {
 				obs.Flush()
+				ttft = obs.TTFT()
 				if obs.Tokens() > 0 {
 					s.cfg.Metrics.ObserveTokensPerSecond(obs.TokensPerSecond(time.Now()))
 				}
 			}
+			dur := time.Since(start)
+			if s.cfg.Metrics != nil {
+				s.cfg.Metrics.ObserveBackendRequest(sel.Backend.Name, resp.StatusCode, dur)
+			}
 			if errors.Is(readErr, io.EOF) {
-				sel.RecordSuccess(time.Since(start))
+				sel.RecordSuccess(dur)
 			} else if r.Context().Err() != nil {
 				sel.ReleaseNeutral()
 			} else {
@@ -470,6 +497,9 @@ func (s *Server) forwardAttempt(
 				}
 				if s.cfg.Metrics != nil {
 					s.cfg.Metrics.IncUpstreamError(errClass)
+					if prevState != health.StateOpen && sel.Backend.State() == health.StateOpen {
+						s.cfg.Metrics.IncEjection(sel.Backend.Name)
+					}
 				}
 				if isSSE {
 					_, _ = w.Write([]byte(errMsg))
@@ -479,7 +509,7 @@ func (s *Server) forwardAttempt(
 				}
 				log.Warn("upstream mid-stream error", "backend", sel.Backend.Name, "error", readErr, "class", errClass)
 			}
-			return true, resp.StatusCode, "", false
+			return true, resp.StatusCode, "", false, ttft
 		}
 	}
 }

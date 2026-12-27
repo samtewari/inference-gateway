@@ -57,6 +57,14 @@ func (o *sseObserver) Tokens() int {
 	return o.tokens
 }
 
+func (o *sseObserver) TTFT() time.Duration {
+	return o.ttft
+}
+
+func (o *sseObserver) HasTTFT() bool {
+	return o.firstSeen
+}
+
 func (o *sseObserver) TokensPerSecond(end time.Time) float64 {
 	if o.tokens <= 0 {
 		return 0
