@@ -31,38 +31,73 @@ func main() {
 		os.Exit(1)
 	}
 
-	eff := cfg.EffectiveBackends()
-	backendCfgs := make([]router.BackendConfig, len(eff))
-	for i, b := range eff {
-		backendCfgs[i] = router.BackendConfig{
-			Name:       b.Name,
-			URL:        b.URL,
-			HealthPath: b.HealthPath,
-		}
-	}
-
-	pool, err := router.NewPool(backendCfgs, health.BreakerConfig{
+	breakerCfg := health.BreakerConfig{
 		FailureThreshold:  cfg.Health.FailureThreshold,
 		OpenDuration:      cfg.Health.OpenDuration,
 		HalfOpenMaxProbes: cfg.Health.HalfOpenMaxProbes,
-	}, cfg.EWMAAlpha)
-	if err != nil {
-		logger.Error("init backend pool failed", "error", err)
-		os.Exit(1)
+	}
+
+	var pool *router.Pool
+	if cfg.BackendsDNS.Service != "" {
+		pool = router.NewEmptyPool(breakerCfg, cfg.EWMAAlpha)
+	} else {
+		eff := cfg.EffectiveBackends()
+		backendCfgs := make([]router.BackendConfig, len(eff))
+		for i, b := range eff {
+			backendCfgs[i] = router.BackendConfig{
+				Name:       b.Name,
+				URL:        b.URL,
+				HealthPath: b.HealthPath,
+			}
+		}
+		var err error
+		pool, err = router.NewPool(backendCfgs, breakerCfg, cfg.EWMAAlpha)
+		if err != nil {
+			logger.Error("init backend pool failed", "error", err)
+			os.Exit(1)
+		}
 	}
 
 	m := metrics.New(nil)
-	targets := make([]health.Target, 0, pool.Len())
-	for _, b := range pool.Backends() {
-		backend := b
-		m.SetCircuitState(backend.Name, backend.State())
-		targets = append(targets, health.Target{
-			URL:         backend.HealthURL,
-			OnHealthy:   func() { backend.SetActiveHealthy(true) },
-			OnUnhealthy: func() { backend.SetActiveHealthy(false) },
-		})
+	buildTargets := func(backends []*router.Backend) []health.Target {
+		targets := make([]health.Target, 0, len(backends))
+		for _, b := range backends {
+			if b.IsDraining() {
+				continue
+			}
+			backend := b
+			m.SetCircuitState(backend.Name, backend.State())
+			targets = append(targets, health.Target{
+				URL:         backend.HealthURL,
+				OnHealthy:   func() { backend.SetActiveHealthy(true) },
+				OnUnhealthy: func() { backend.SetActiveHealthy(false) },
+			})
+		}
+		return targets
 	}
-	checker := health.NewChecker(targets, cfg.Health.CheckInterval, cfg.Health.CheckTimeout, nil)
+	checker := health.NewChecker(buildTargets(pool.Backends()), cfg.Health.CheckInterval, cfg.Health.CheckTimeout, nil)
+
+	var discovery *router.DNSDiscovery
+	if cfg.BackendsDNS.Service != "" {
+		var err error
+		discovery, err = router.NewDNSDiscovery(pool, router.DNSConfig{
+			Service:         cfg.BackendsDNS.Service,
+			Port:            cfg.BackendsDNS.Port,
+			Scheme:          cfg.BackendsDNS.Scheme,
+			HealthPath:      cfg.BackendsDNS.HealthPath,
+			RefreshInterval: cfg.BackendsDNS.RefreshInterval,
+			OnReconcile: func(backends []*router.Backend) {
+				checker.SetTargets(buildTargets(backends))
+			},
+		})
+		if err != nil {
+			logger.Error("init dns discovery failed", "error", err)
+			os.Exit(1)
+		}
+		if err := discovery.RefreshOnce(context.Background()); err != nil {
+			logger.Warn("initial dns discovery failed", "error", err)
+		}
+	}
 
 	limiter, err := queue.New(queue.Config{
 		MaxInFlight: cfg.Queue.MaxInFlight,
@@ -104,6 +139,9 @@ func main() {
 
 	checkerCtx, stopChecker := context.WithCancel(context.Background())
 	checker.Start(checkerCtx)
+	if discovery != nil {
+		discovery.Start(checkerCtx)
+	}
 
 	tcpCtx, stopTCP := context.WithCancel(context.Background())
 	tcpDone := make(chan struct{})
@@ -112,6 +150,9 @@ func main() {
 		if err != nil {
 			stopTCP()
 			stopChecker()
+			if discovery != nil {
+				discovery.Wait()
+			}
 			checker.Wait()
 			logger.Error("tcp listen failed", "addr", cfg.TCP.ListenAddr, "error", err)
 			os.Exit(1)
@@ -146,6 +187,9 @@ func main() {
 		}
 		<-tcpDone
 		stopChecker()
+		if discovery != nil {
+			discovery.Wait()
+		}
 		checker.Wait()
 	}()
 
@@ -154,6 +198,9 @@ func main() {
 		stopTCP()
 		<-tcpDone
 		stopChecker()
+		if discovery != nil {
+			discovery.Wait()
+		}
 		checker.Wait()
 		logger.Error("listen failed", "error", err)
 		os.Exit(1)
@@ -161,5 +208,8 @@ func main() {
 	stopTCP()
 	<-tcpDone
 	stopChecker()
+	if discovery != nil {
+		discovery.Wait()
+	}
 	checker.Wait()
 }
