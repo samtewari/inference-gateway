@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("backends_dns:\n  service: fakebackend\n  port: 9000\n")
