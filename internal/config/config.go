@@ -37,9 +37,12 @@ type HealthConfig struct {
 }
 
 type RetryConfig struct {
-	MaxAttempts int           `yaml:"max_attempts"`
-	BaseBackoff time.Duration `yaml:"base_backoff"`
-	MaxBackoff  time.Duration `yaml:"max_backoff"`
+	MaxAttempts      int           `yaml:"max_attempts"`
+	BaseBackoff      time.Duration `yaml:"base_backoff"`
+	MaxBackoff       time.Duration `yaml:"max_backoff"`
+	BudgetRatio      float64       `yaml:"budget_ratio"`
+	BudgetWindow     time.Duration `yaml:"budget_window"`
+	BudgetMinRetries *int          `yaml:"budget_min_retries"`
 }
 
 type QueueConfig struct {
@@ -102,9 +105,12 @@ func Default() Config {
 			HalfOpenMaxProbes: 1,
 		},
 		Retry: RetryConfig{
-			MaxAttempts: 3,
-			BaseBackoff: 50 * time.Millisecond,
-			MaxBackoff:  1 * time.Second,
+			MaxAttempts:      3,
+			BaseBackoff:      50 * time.Millisecond,
+			MaxBackoff:       1 * time.Second,
+			BudgetRatio:      0.10,
+			BudgetWindow:     10 * time.Second,
+			BudgetMinRetries: intPtr(3),
 		},
 		TCP: TCPConfig{
 			MaxFrameSize:    1 << 20,
@@ -347,6 +353,15 @@ func (c Config) Validate() error {
 	if c.Retry.MaxBackoff < c.Retry.BaseBackoff {
 		return fmt.Errorf("retry.max_backoff must be >= retry.base_backoff")
 	}
+	if c.Retry.BudgetRatio <= 0 || c.Retry.BudgetRatio > 1 {
+		return fmt.Errorf("retry.budget_ratio must be in (0, 1]")
+	}
+	if c.Retry.BudgetWindow <= 0 {
+		return fmt.Errorf("retry.budget_window must be positive")
+	}
+	if c.Retry.BudgetMinRetries != nil && *c.Retry.BudgetMinRetries < 0 {
+		return fmt.Errorf("retry.budget_min_retries must be non-negative")
+	}
 	if c.TCP.MaxFrameSize == 0 {
 		return fmt.Errorf("tcp.max_frame_size must be positive")
 	}
@@ -366,6 +381,10 @@ func (c Config) Validate() error {
 		return fmt.Errorf("tcp.write_buffer_size must be positive")
 	}
 	return nil
+}
+
+func intPtr(v int) *int {
+	return &v
 }
 
 func validateHTTPURL(field, raw string) error {

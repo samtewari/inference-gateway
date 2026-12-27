@@ -47,6 +47,7 @@ type Config struct {
 type Server struct {
 	cfg    Config
 	pool   *router.Pool
+	budget *router.RetryBudget
 	client *http.Client
 	mux    *http.ServeMux
 	logger *slog.Logger
@@ -77,6 +78,15 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Retry.MaxAttempts <= 0 {
 		cfg.Retry = router.DefaultRetryConfig()
 	}
+	minRetries := 3
+	if cfg.Retry.BudgetMinRetries != nil {
+		minRetries = *cfg.Retry.BudgetMinRetries
+	}
+	budget := router.NewRetryBudget(router.RetryBudgetConfig{
+		Ratio:      cfg.Retry.BudgetRatio,
+		Window:     cfg.Retry.BudgetWindow,
+		MinRetries: minRetries,
+	})
 	transport := cfg.Transport
 	if transport == nil {
 		transport = http.DefaultTransport
@@ -88,6 +98,7 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{
 		cfg:    cfg,
 		pool:   pool,
+		budget: budget,
 		client: &http.Client{Transport: transport},
 		mux:    http.NewServeMux(),
 		logger: logger,
@@ -215,6 +226,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	tried := make(map[string]struct{})
 	lastStatus := http.StatusServiceUnavailable
 	lastMsg := "no healthy backend available"
+	s.budget.RecordRequest()
 
 	for attempt := 0; attempt < s.cfg.Retry.MaxAttempts; attempt++ {
 		if ctx.Err() != nil {
@@ -228,6 +240,16 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if attempt > 0 {
+			if !s.budget.AllowRetry() {
+				if s.cfg.Metrics != nil {
+					s.cfg.Metrics.IncRetryBudgetExhausted()
+				}
+				log.Warn("retry budget exhausted", "status", lastStatus, "attempt", attempt+1)
+				break
+			}
+			if s.cfg.Metrics != nil {
+				s.cfg.Metrics.IncRetry()
+			}
 			delay := router.BackoffDelay(attempt-1, s.cfg.Retry, nil)
 			if !router.SleepWithContext(ctx, delay) {
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {

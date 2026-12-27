@@ -8,16 +8,23 @@ import (
 )
 
 type RetryConfig struct {
-	MaxAttempts int
-	BaseBackoff time.Duration
-	MaxBackoff  time.Duration
+	MaxAttempts      int
+	BaseBackoff      time.Duration
+	MaxBackoff       time.Duration
+	BudgetRatio      float64
+	BudgetWindow     time.Duration
+	BudgetMinRetries *int
 }
 
 func DefaultRetryConfig() RetryConfig {
+	minRetries := 3
 	return RetryConfig{
-		MaxAttempts: 3,
-		BaseBackoff: 50 * time.Millisecond,
-		MaxBackoff:  1 * time.Second,
+		MaxAttempts:      3,
+		BaseBackoff:      50 * time.Millisecond,
+		MaxBackoff:       1 * time.Second,
+		BudgetRatio:      0.10,
+		BudgetWindow:     10 * time.Second,
+		BudgetMinRetries: &minRetries,
 	}
 }
 
