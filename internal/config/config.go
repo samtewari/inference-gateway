@@ -77,6 +77,7 @@ type TCPConfig struct {
 
 type Config struct {
 	ListenAddr          string            `yaml:"listen_addr"`
+	PprofAddr           string            `yaml:"pprof_addr"`
 	UpstreamURL         string            `yaml:"upstream_url"`
 	Backends            []BackendConfig   `yaml:"backends"`
 	BackendsDNS         BackendsDNSConfig `yaml:"backends_dns"`
@@ -199,6 +200,9 @@ func applyYAML(cfg *Config, data []byte) error {
 func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	if v, ok := lookup("GATEWAY_LISTEN_ADDR"); ok {
 		cfg.ListenAddr = v
+	}
+	if v, ok := lookup("GATEWAY_PPROF_ADDR"); ok {
+		cfg.PprofAddr = strings.TrimSpace(v)
 	}
 	if v, ok := lookup("GATEWAY_UPSTREAM_URL"); ok {
 		cfg.UpstreamURL = v
