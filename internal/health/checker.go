@@ -15,11 +15,28 @@ type Target struct {
 }
 
 type Checker struct {
+	mu       sync.RWMutex
 	targets  []Target
 	interval time.Duration
 	timeout  time.Duration
 	client   *http.Client
 	wg       sync.WaitGroup
+}
+
+func (c *Checker) SetTargets(targets []Target) {
+	cp := make([]Target, len(targets))
+	copy(cp, targets)
+	c.mu.Lock()
+	c.targets = cp
+	c.mu.Unlock()
+}
+
+func (c *Checker) snapshotTargets() []Target {
+	c.mu.RLock()
+	cp := make([]Target, len(c.targets))
+	copy(cp, c.targets)
+	c.mu.RUnlock()
+	return cp
 }
 
 func NewChecker(targets []Target, interval, timeout time.Duration, transport http.RoundTripper) *Checker {
@@ -67,7 +84,7 @@ func (c *Checker) CheckOnce(ctx context.Context) {
 }
 
 func (c *Checker) checkAll(ctx context.Context) {
-	for _, t := range c.targets {
+	for _, t := range c.snapshotTargets() {
 		if ctx.Err() != nil {
 			return
 		}

@@ -25,6 +25,7 @@ type Backend struct {
 	HealthURL     string
 	outstanding   atomic.Int64
 	activeHealthy atomic.Bool
+	draining      atomic.Bool
 	breaker       *health.CircuitBreaker
 
 	ewmaMu   sync.Mutex
@@ -43,6 +44,14 @@ func (b *Backend) IsActiveHealthy() bool {
 
 func (b *Backend) SetActiveHealthy(healthy bool) {
 	b.activeHealthy.Store(healthy)
+}
+
+func (b *Backend) IsDraining() bool {
+	return b.draining.Load()
+}
+
+func (b *Backend) SetDraining(draining bool) {
+	b.draining.Store(draining)
 }
 
 func (b *Backend) State() health.State {
@@ -107,8 +116,47 @@ func (s *Selection) ReleaseNeutral() {
 }
 
 type Pool struct {
-	mu       sync.Mutex
-	backends []*Backend
+	mu         sync.Mutex
+	backends   []*Backend
+	breakerCfg health.BreakerConfig
+	ewmaAlpha  float64
+}
+
+func NewEmptyPool(breakerCfg health.BreakerConfig, ewmaAlpha float64) *Pool {
+	if ewmaAlpha <= 0 || ewmaAlpha > 1 {
+		ewmaAlpha = 0.2
+	}
+	return &Pool{
+		breakerCfg: breakerCfg,
+		ewmaAlpha:  ewmaAlpha,
+	}
+}
+
+func newBackend(cfg BackendConfig, breakerCfg health.BreakerConfig, ewmaAlpha float64) (*Backend, error) {
+	u, err := url.Parse(cfg.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, errors.New("invalid backend URL: " + cfg.URL)
+	}
+	name := strings.TrimSpace(cfg.Name)
+	if name == "" {
+		name = u.Host
+	}
+	healthPath := strings.TrimSpace(cfg.HealthPath)
+	if healthPath == "" {
+		healthPath = "/health"
+	}
+	healthURL := *u
+	healthURL.Path = joinPath(u.Path, healthPath)
+	healthURL.RawQuery = ""
+	b := &Backend{
+		Name:      name,
+		URL:       u,
+		HealthURL: healthURL.String(),
+		breaker:   health.NewCircuitBreaker(breakerCfg),
+		alpha:     ewmaAlpha,
+	}
+	b.activeHealthy.Store(true)
+	return b, nil
 }
 
 func NewPool(cfgs []BackendConfig, breakerCfg health.BreakerConfig, ewmaAlpha float64) (*Pool, error) {
@@ -121,51 +169,84 @@ func NewPool(cfgs []BackendConfig, breakerCfg health.BreakerConfig, ewmaAlpha fl
 	backends := make([]*Backend, 0, len(cfgs))
 	seen := make(map[string]struct{}, len(cfgs))
 	for _, cfg := range cfgs {
-		u, err := url.Parse(cfg.URL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return nil, errors.New("invalid backend URL: " + cfg.URL)
+		b, err := newBackend(cfg, breakerCfg, ewmaAlpha)
+		if err != nil {
+			return nil, err
 		}
-		name := strings.TrimSpace(cfg.Name)
-		if name == "" {
-			name = u.Host
+		if _, dup := seen[b.Name]; dup {
+			return nil, errors.New("duplicate backend name: " + b.Name)
 		}
-		if _, dup := seen[name]; dup {
-			return nil, errors.New("duplicate backend name: " + name)
-		}
-		seen[name] = struct{}{}
-		healthPath := strings.TrimSpace(cfg.HealthPath)
-		if healthPath == "" {
-			healthPath = "/health"
-		}
-		healthURL := *u
-		healthURL.Path = joinPath(u.Path, healthPath)
-		healthURL.RawQuery = ""
-		b := &Backend{
-			Name:      name,
-			URL:       u,
-			HealthURL: healthURL.String(),
-			breaker:   health.NewCircuitBreaker(breakerCfg),
-			alpha:     ewmaAlpha,
-		}
-		b.activeHealthy.Store(true)
+		seen[b.Name] = struct{}{}
 		backends = append(backends, b)
 	}
-	return &Pool{backends: backends}, nil
+	return &Pool{
+		backends:   backends,
+		breakerCfg: breakerCfg,
+		ewmaAlpha:  ewmaAlpha,
+	}, nil
+}
+
+func (p *Pool) Reconcile(cfgs []BackendConfig) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	existing := make(map[string]*Backend, len(p.backends))
+	for _, b := range p.backends {
+		existing[b.Name] = b
+	}
+
+	desired := make(map[string]struct{}, len(cfgs))
+	next := make([]*Backend, 0, len(cfgs))
+	for _, cfg := range cfgs {
+		candidate, err := newBackend(cfg, p.breakerCfg, p.ewmaAlpha)
+		if err != nil {
+			return err
+		}
+		if _, dup := desired[candidate.Name]; dup {
+			return errors.New("duplicate backend name: " + candidate.Name)
+		}
+		desired[candidate.Name] = struct{}{}
+		if cur, ok := existing[candidate.Name]; ok {
+			cur.SetDraining(false)
+			next = append(next, cur)
+			continue
+		}
+		next = append(next, candidate)
+	}
+
+	for _, b := range p.backends {
+		if _, keep := desired[b.Name]; keep {
+			continue
+		}
+		if b.outstanding.Load() > 0 {
+			b.SetDraining(true)
+			next = append(next, b)
+		}
+	}
+
+	p.backends = next
+	return nil
 }
 
 func (p *Pool) Backends() []*Backend {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	out := make([]*Backend, len(p.backends))
 	copy(out, p.backends)
 	return out
 }
 
 func (p *Pool) Len() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	return len(p.backends)
 }
 
 func (p *Pool) HasHealthy() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for _, b := range p.backends {
-		if b.IsActiveHealthy() && b.breaker.CanAllow() {
+		if !b.IsDraining() && b.IsActiveHealthy() && b.breaker.CanAllow() {
 			return true
 		}
 	}
@@ -181,6 +262,9 @@ func (p *Pool) Pick(exclude map[string]struct{}) (*Selection, error) {
 	var bestEWMA time.Duration
 
 	for _, b := range p.backends {
+		if b.IsDraining() {
+			continue
+		}
 		if exclude != nil {
 			if _, skip := exclude[b.Name]; skip {
 				continue

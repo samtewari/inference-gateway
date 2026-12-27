@@ -20,6 +20,14 @@ type BackendConfig struct {
 	HealthPath string `yaml:"health_path"`
 }
 
+type BackendsDNSConfig struct {
+	Service         string        `yaml:"service"`
+	Port            int           `yaml:"port"`
+	Scheme          string        `yaml:"scheme"`
+	HealthPath      string        `yaml:"health_path"`
+	RefreshInterval time.Duration `yaml:"refresh_interval"`
+}
+
 type HealthConfig struct {
 	CheckInterval     time.Duration `yaml:"check_interval"`
 	CheckTimeout      time.Duration `yaml:"check_timeout"`
@@ -52,18 +60,19 @@ type TCPConfig struct {
 }
 
 type Config struct {
-	ListenAddr          string          `yaml:"listen_addr"`
-	UpstreamURL         string          `yaml:"upstream_url"`
-	Backends            []BackendConfig `yaml:"backends"`
-	MaxRequestBodyBytes int64           `yaml:"max_request_body_bytes"`
-	RequestTimeout      time.Duration   `yaml:"request_timeout"`
-	ShutdownTimeout     time.Duration   `yaml:"shutdown_timeout"`
-	RequestIDHeader     string          `yaml:"request_id_header"`
-	EWMAAlpha           float64         `yaml:"ewma_alpha"`
-	Queue               QueueConfig     `yaml:"queue"`
-	Health              HealthConfig    `yaml:"health"`
-	Retry               RetryConfig     `yaml:"retry"`
-	TCP                 TCPConfig       `yaml:"tcp"`
+	ListenAddr          string            `yaml:"listen_addr"`
+	UpstreamURL         string            `yaml:"upstream_url"`
+	Backends            []BackendConfig   `yaml:"backends"`
+	BackendsDNS         BackendsDNSConfig `yaml:"backends_dns"`
+	MaxRequestBodyBytes int64             `yaml:"max_request_body_bytes"`
+	RequestTimeout      time.Duration     `yaml:"request_timeout"`
+	ShutdownTimeout     time.Duration     `yaml:"shutdown_timeout"`
+	RequestIDHeader     string            `yaml:"request_id_header"`
+	EWMAAlpha           float64           `yaml:"ewma_alpha"`
+	Queue               QueueConfig       `yaml:"queue"`
+	Health              HealthConfig      `yaml:"health"`
+	Retry               RetryConfig       `yaml:"retry"`
+	TCP                 TCPConfig         `yaml:"tcp"`
 }
 
 func Default() Config {
@@ -74,6 +83,11 @@ func Default() Config {
 		ShutdownTimeout:     15 * time.Second,
 		RequestIDHeader:     "X-Request-ID",
 		EWMAAlpha:           0.2,
+		BackendsDNS: BackendsDNSConfig{
+			Scheme:          "http",
+			HealthPath:      "/health",
+			RefreshInterval: 2 * time.Second,
+		},
 		Queue: QueueConfig{
 			MaxInFlight: 64,
 			MaxDepth:    256,
@@ -133,6 +147,15 @@ func applyYAML(cfg *Config, data []byte) error {
 		if cfg.Backends[i].HealthPath == "" {
 			cfg.Backends[i].HealthPath = "/health"
 		}
+	}
+	if cfg.BackendsDNS.Scheme == "" {
+		cfg.BackendsDNS.Scheme = "http"
+	}
+	if cfg.BackendsDNS.HealthPath == "" {
+		cfg.BackendsDNS.HealthPath = "/health"
+	}
+	if cfg.BackendsDNS.RefreshInterval == 0 {
+		cfg.BackendsDNS.RefreshInterval = 2 * time.Second
 	}
 	return nil
 }
@@ -210,6 +233,23 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	if v, ok := lookup("GATEWAY_TCP_LISTEN_ADDR"); ok {
 		cfg.TCP.ListenAddr = v
 	}
+	if v, ok := lookup("GATEWAY_BACKENDS_DNS_SERVICE"); ok {
+		cfg.BackendsDNS.Service = strings.TrimSpace(v)
+	}
+	if v, ok := lookup("GATEWAY_BACKENDS_DNS_PORT"); ok {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("GATEWAY_BACKENDS_DNS_PORT: %w", err)
+		}
+		cfg.BackendsDNS.Port = n
+	}
+	if v, ok := lookup("GATEWAY_BACKENDS_DNS_REFRESH_INTERVAL"); ok {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("GATEWAY_BACKENDS_DNS_REFRESH_INTERVAL: %w", err)
+		}
+		cfg.BackendsDNS.RefreshInterval = d
+	}
 	return nil
 }
 
@@ -227,7 +267,25 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.ListenAddr) == "" {
 		return fmt.Errorf("listen_addr must not be empty")
 	}
-	if len(c.Backends) == 0 {
+	hasStatic := len(c.Backends) > 0 || strings.TrimSpace(c.UpstreamURL) != ""
+	hasDNS := strings.TrimSpace(c.BackendsDNS.Service) != ""
+	if hasStatic && hasDNS {
+		return fmt.Errorf("configure exactly one of backends/upstream_url or backends_dns")
+	}
+	if !hasStatic && !hasDNS {
+		return fmt.Errorf("upstream_url or backends or backends_dns must be configured")
+	}
+	if hasDNS {
+		if c.BackendsDNS.Port < 1 || c.BackendsDNS.Port > 65535 {
+			return fmt.Errorf("backends_dns.port must be in [1, 65535]")
+		}
+		if c.BackendsDNS.Scheme != "http" && c.BackendsDNS.Scheme != "https" {
+			return fmt.Errorf("backends_dns.scheme must be http or https")
+		}
+		if c.BackendsDNS.RefreshInterval <= 0 {
+			return fmt.Errorf("backends_dns.refresh_interval must be positive")
+		}
+	} else if len(c.Backends) == 0 {
 		if err := validateHTTPURL("upstream_url", c.UpstreamURL); err != nil {
 			return err
 		}
