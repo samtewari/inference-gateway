@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/samtewari/inference-gateway/internal/testutil"
 )
 
 func TestRunNoGoroutineLeakOnCancel(t *testing.T) {
@@ -41,13 +43,5 @@ func TestRunNoGoroutineLeakOnCancel(t *testing.T) {
 	tr.CloseIdleConnections()
 	srv.CloseClientConnections()
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		runtime.GC()
-		if runtime.NumGoroutine() <= baseline+4 {
-			return
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	t.Fatalf("goroutine leak: baseline=%d current=%d", baseline, runtime.NumGoroutine())
+	testutil.WaitForGoroutines(t, baseline, 2*time.Second)
 }

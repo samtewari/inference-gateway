@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/samtewari/inference-gateway/internal/testutil"
 )
 
 func TestCheckerNoGoroutineLeakOnCancel(t *testing.T) {
@@ -18,27 +20,32 @@ func TestCheckerNoGoroutineLeakOnCancel(t *testing.T) {
 	tr := &http.Transport{}
 	defer tr.CloseIdleConnections()
 
+	checked := make(chan struct{}, 1)
+	onHealthy := func() {
+		select {
+		case checked <- struct{}{}:
+		default:
+		}
+	}
+
 	runtime.GC()
 	baseline := runtime.NumGoroutine()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	c := NewChecker([]Target{{URL: srv.URL}}, 10*time.Millisecond, 50*time.Millisecond, tr)
-	c.SetTargets([]Target{{URL: srv.URL}})
+	c := NewChecker([]Target{{URL: srv.URL, OnHealthy: onHealthy}}, 10*time.Millisecond, 50*time.Millisecond, tr)
+	c.SetTargets([]Target{{URL: srv.URL, OnHealthy: onHealthy}})
 	c.Start(ctx)
-	time.Sleep(25 * time.Millisecond)
+	select {
+	case <-checked:
+	case <-time.After(time.Second):
+		t.Fatalf("checker did not probe target")
+	}
 	cancel()
 	c.Wait()
 	tr.CloseIdleConnections()
+	srv.CloseClientConnections()
 
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		runtime.GC()
-		if runtime.NumGoroutine() <= baseline+1 {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("goroutine leak: baseline=%d current=%d", baseline, runtime.NumGoroutine())
+	testutil.WaitForGoroutines(t, baseline, 2*time.Second)
 }
 
 func TestCheckerUnreachableAndReleaseProbe(t *testing.T) {
