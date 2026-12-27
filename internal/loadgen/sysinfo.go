@@ -11,7 +11,8 @@ type MachineSpecs struct {
 	Arch       string `json:"arch"`
 	GoVersion  string `json:"go_version"`
 	NumCPU     int    `json:"num_cpu"`
-	Hostname   string `json:"hostname"`
+	Hostname   string `json:"hostname,omitempty"`
+	HostLabel  string `json:"host_label,omitempty"`
 	CPUModel   string `json:"cpu_model,omitempty"`
 	MemTotalKB string `json:"mem_total_kb,omitempty"`
 	Kernel     string `json:"kernel,omitempty"`
@@ -24,7 +25,9 @@ func CollectMachineSpecs() MachineSpecs {
 		GoVersion: runtime.Version(),
 		NumCPU:    runtime.NumCPU(),
 	}
-	if host, err := os.Hostname(); err == nil {
+	if label := strings.TrimSpace(os.Getenv("HOST_LABEL")); label != "" {
+		specs.HostLabel = label
+	} else if host, err := os.Hostname(); err == nil {
 		specs.Hostname = host
 	}
 	if data, err := os.ReadFile("/proc/cpuinfo"); err == nil {

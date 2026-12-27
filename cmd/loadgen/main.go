@@ -32,6 +32,7 @@ func main() {
 	targetProcess := flag.String("target-process", "gateway", "process targeted by loadgen (gateway or backend)")
 	gatewayAddr := flag.String("gateway-addr", "", "gateway listen address and port")
 	backendAddrs := flag.String("backend-addrs", "", "comma-separated backend addresses and ports")
+	configHash := flag.String("config-hash", "", "optional sha256 hash of active gateway config")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -60,6 +61,7 @@ func main() {
 			TargetProcess: *targetProcess,
 			GatewayAddr:   *gatewayAddr,
 			BackendAddrs:  backends,
+			ConfigHash:    *configHash,
 		},
 	})
 	if err != nil {
@@ -72,12 +74,16 @@ func main() {
 	}
 	jsonPath := filepath.Join(*outDir, base+".json")
 	csvPath := filepath.Join(*outDir, base+".csv")
+	tsPath := filepath.Join(*outDir, base+"-timeseries.csv")
 	if err := loadgen.WriteJSON(jsonPath, report); err != nil {
 		log.Fatalf("write json: %v", err)
 	}
 	if err := loadgen.WriteCSV(csvPath, report); err != nil {
 		log.Fatalf("write csv: %v", err)
 	}
+	if err := loadgen.WriteTimeSeriesCSV(tsPath, report); err != nil {
+		log.Fatalf("write timeseries csv: %v", err)
+	}
 	fmt.Println(loadgen.FormatSummary(report))
-	fmt.Printf("json=%s csv=%s\n", jsonPath, csvPath)
+	fmt.Printf("json=%s csv=%s timeseries=%s\n", jsonPath, csvPath, tsPath)
 }
