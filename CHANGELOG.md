@@ -2,6 +2,58 @@
 
 All notable changes to this project are documented in this file.
 
+## [v1.5.0] - 2026-12-27
+
+### Added
+- `docs/benchmarks/METHODOLOGY.md`, `docs/benchmarks/RESULTS.md`, `docs/adr/0001`–`0006`, `docs/slo.md`, `docs/runbook.md`, `CONTRIBUTING.md`, and `SECURITY.md`.
+- `.github/workflows/release.yml`: tag-triggered multi-arch GHCR image builds and Linux binary GitHub release workflow.
+- `Makefile`: added `help`, `cover`, `fuzz`, `vuln`, and `chaos` targets.
+
+### Changed
+- `README.md`: added CI/Go/License badges, updated Mermaid architecture diagram for DNS discovery and retry budget, updated config/metrics reference, and wired `scripts/render-benchmarks.py` markers.
+
+## [v1.4.0] - 2026-12-27
+
+### Added
+- Goroutine-leak tests across `internal/health`, `internal/router`, `internal/loadgen`, and `internal/server`.
+- Seeded property-based tests for the priority queue in `internal/queue/property_test.go`.
+- In-process HTTP and TCP wire end-to-end integration tests in `cmd/gateway/e2e_test.go`.
+- Fuzz targets and seed corpora for config parsing (`FuzzParseConfig`), request validation (`FuzzValidateChatRequest`), and SSE parsing (`FuzzSSEObserver`).
+- Targeted unit tests raising every package under `internal/` above 85% coverage; CI coverage threshold raised to `85.0%`.
+
+## [v1.3.0] - 2026-12-27
+
+### Added
+- `internal/metrics`: added `backend_in_flight`, `backend_requests_total`, `backend_latency_seconds`, `ejections_total`, `queue_rejections_total`, `build_info`, and Go runtime/process collectors.
+- `internal/server`: added `backend`, `attempt`, `status`, and `ttft_ms` fields to final request log lines.
+- `deploy/observability/`: Docker Compose stack (gateway, two fakebackends, Prometheus, Grafana) with provisioned datasource and dashboard JSON.
+- `scripts/kind-up.sh`: install and patch `metrics-server` for HPA support in `kind`.
+- `internal/wire`: graceful shutdown now drains active streaming connections before closing.
+
+## [v1.2.0] - 2026-12-27
+
+### Added
+- `routing.policy` configuration (`lor_ewma` default, `round_robin` baseline).
+- Optional `pprof_addr` separate listener (`GATEWAY_PPROF_ADDR`).
+- Go micro-benchmarks (`-benchmem`) for wire codec, queue limiter, router selection, and SSE observer, plus `scripts/bench-micro.sh`.
+- Measurement and analysis scripts: `bench-overhead.sh`, `analyze.py`, `bench-admission.sh`, `bench-priority.sh`, `bench-routing.sh`, `bench-failover.sh`, `bench-shutdown.sh`, `bench-wire-vs-http.sh`, `bench-soak.sh`, `bench-pprof.sh`, `render-benchmarks.py`, and `make bench-all`.
+
+## [v1.1.0] - 2026-12-27
+
+### Added
+- Characterization test reproducing single-circuit 503 burst on intermittent backend failures.
+- `backends_dns` headless Service A-record discovery with injectable resolver, draining on removal, and preservation of healthy pools on empty/error DNS responses.
+- `kind` overlay switched to headless `fakebackend` Service with `backends_dns`.
+- Sliding-window retry budget (`retry.budget_ratio`, `budget_window`, `budget_min_retries`) and `retries_total` / `retry_budget_exhausted_total` metrics.
+- `health.max_ejection_percent` capping simultaneous circuit ejections so at least one backend stays eligible when pool size > 1.
+- `readiness.require_healthy_backend` (default `false`) and immediate `503` draining state on `SIGTERM`/`SIGINT`.
+- Kubernetes `preStop` sleep (`5s`), `terminationGracePeriodSeconds: 35`, and `dev` PDB alignment (`minAvailable: 0`).
+- Strict request validation (`validation.strict`), trailing SSE error events on mid-stream failure, and distinct `first_byte_timeout` / `stream_idle_timeout`.
+- Load generator accuracy fixes (`schema_version: 2`, send-window RPS, intended send time, separate failed latency percentiles, `delayed_by_cap`, time-series CSV, `HOST_LABEL`).
+- Seeded chaos scenario scripts under `scripts/chaos/` with `--dry-run`, config hash, replica metadata, and recovery-time computation from the per-second timeline.
+- Hardened CI workflow (`permissions`, `concurrency`, `go-version-file`, `govulncheck`, `go mod tidy` check, 80% coverage gate, `-race -shuffle=on`, Docker layer cache, `e2e-kind` smoke job) and `.github/dependabot.yml`.
+- Consistent Go `1.23` / toolchain `go1.23.4` across `go.mod`, Dockerfile, and CI.
+
 ## [v1.0.0] - 2026-12-25
 
 ### Added
