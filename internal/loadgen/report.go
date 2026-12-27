@@ -60,6 +60,7 @@ type Report struct {
 	FailedLatencyP99MS float64            `json:"failed_latency_p99_ms"`
 	TTFTP50MS          float64            `json:"ttft_p50_ms"`
 	TTFTP99MS          float64            `json:"ttft_p99_ms"`
+	TotalContentChunks int                `json:"total_content_chunks"`
 	MeanTokensPerS     float64            `json:"mean_tokens_per_sec"`
 	TimeSeries         []SecondBucket     `json:"time_series,omitempty"`
 	Machine            MachineSpecs       `json:"machine"`

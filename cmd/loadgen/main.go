@@ -22,7 +22,9 @@ func main() {
 	warmup := flag.Duration("warmup", 2*time.Second, "warmup duration")
 	concurrency := flag.Int("concurrency", 64, "maximum concurrent in-flight requests")
 	promptTokens := flag.Int("prompt-tokens", 32, "synthetic prompt length in words")
+	promptFile := flag.String("prompt-file", "", "optional path to a file containing the prompt text")
 	outputTokens := flag.Int("output-tokens", 16, "requested max_tokens")
+	maxTokens := flag.Int("max-tokens", 0, "alias for -output-tokens when > 0")
 	model := flag.String("model", "fake-model", "model name")
 	priority := flag.String("priority", "", "optional X-Priority header value")
 	timeout := flag.Duration("timeout", 30*time.Second, "per-request timeout")
@@ -45,6 +47,19 @@ func main() {
 		}
 	}
 
+	var promptText string
+	if *promptFile != "" {
+		rawPrompt, err := os.ReadFile(*promptFile)
+		if err != nil {
+			log.Fatalf("read prompt-file: %v", err)
+		}
+		promptText = string(rawPrompt)
+	}
+	effectiveOutputTokens := *outputTokens
+	if *maxTokens > 0 {
+		effectiveOutputTokens = *maxTokens
+	}
+
 	report, err := loadgen.Run(ctx, loadgen.Config{
 		TargetURL:      *target,
 		TargetRPS:      *rps,
@@ -52,7 +67,8 @@ func main() {
 		Warmup:         *warmup,
 		ConcurrencyCap: *concurrency,
 		PromptTokens:   *promptTokens,
-		OutputTokens:   *outputTokens,
+		PromptText:     promptText,
+		OutputTokens:   effectiveOutputTokens,
 		Model:          *model,
 		Priority:       *priority,
 		RequestTimeout: *timeout,
