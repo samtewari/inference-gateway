@@ -59,6 +59,10 @@ func main() {
 	}
 
 	pool.SetMaxEjectionPercent(cfg.Health.MaxEjectionPercent)
+	if err := pool.SetPolicy(cfg.Routing.Policy); err != nil {
+		logger.Error("init routing policy failed", "error", err)
+		os.Exit(1)
+	}
 
 	m := metrics.New(nil)
 	buildTargets := func(backends []*router.Backend) []health.Target {
