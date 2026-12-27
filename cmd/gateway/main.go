@@ -126,8 +126,9 @@ func main() {
 			BudgetWindow:     cfg.Retry.BudgetWindow,
 			BudgetMinRetries: cfg.Retry.BudgetMinRetries,
 		},
-		Metrics: m,
-		Logger:  logger,
+		Metrics:               m,
+		Logger:                logger,
+		RequireHealthyBackend: cfg.Readiness.RequireHealthyBackend,
 	})
 	if err != nil {
 		logger.Error("init server failed", "error", err)
@@ -184,6 +185,7 @@ func main() {
 
 	go func() {
 		<-ctx.Done()
+		handler.SetDraining(true)
 		stopTCP()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 		defer cancel()

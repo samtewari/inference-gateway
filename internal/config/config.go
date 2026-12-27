@@ -53,6 +53,10 @@ type QueueConfig struct {
 	RetryAfter  time.Duration `yaml:"retry_after"`
 }
 
+type ReadinessConfig struct {
+	RequireHealthyBackend bool `yaml:"require_healthy_backend"`
+}
+
 type TCPConfig struct {
 	ListenAddr      string        `yaml:"listen_addr"`
 	MaxFrameSize    uint32        `yaml:"max_frame_size"`
@@ -76,6 +80,7 @@ type Config struct {
 	Queue               QueueConfig       `yaml:"queue"`
 	Health              HealthConfig      `yaml:"health"`
 	Retry               RetryConfig       `yaml:"retry"`
+	Readiness           ReadinessConfig   `yaml:"readiness"`
 	TCP                 TCPConfig         `yaml:"tcp"`
 }
 
