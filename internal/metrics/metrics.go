@@ -11,16 +11,18 @@ import (
 )
 
 type Metrics struct {
-	registry        *prometheus.Registry
-	QueueDepth      prometheus.Gauge
-	InFlight        prometheus.Gauge
-	QueueWait       prometheus.Histogram
-	TTFT            prometheus.Histogram
-	InterToken      prometheus.Histogram
-	RequestDuration prometheus.Histogram
-	TokensPerSecond prometheus.Histogram
-	UpstreamErrors  *prometheus.CounterVec
-	CircuitState    *prometheus.GaugeVec
+	registry             *prometheus.Registry
+	QueueDepth           prometheus.Gauge
+	InFlight             prometheus.Gauge
+	QueueWait            prometheus.Histogram
+	TTFT                 prometheus.Histogram
+	InterToken           prometheus.Histogram
+	RequestDuration      prometheus.Histogram
+	TokensPerSecond      prometheus.Histogram
+	UpstreamErrors       *prometheus.CounterVec
+	CircuitState         *prometheus.GaugeVec
+	RetriesTotal         prometheus.Counter
+	RetryBudgetExhausted prometheus.Counter
 }
 
 func New(registry *prometheus.Registry) *Metrics {
@@ -70,6 +72,14 @@ func New(registry *prometheus.Registry) *Metrics {
 			Name: "inference_gateway_circuit_state",
 			Help: "Circuit breaker state per backend (0=closed, 1=half_open, 2=open).",
 		}, []string{"backend"}),
+		RetriesTotal: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "inference_gateway_retries_total",
+			Help: "Total number of upstream retry attempts.",
+		}),
+		RetryBudgetExhausted: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "inference_gateway_retry_budget_exhausted_total",
+			Help: "Total number of retries skipped due to exhausted retry budget.",
+		}),
 	}
 	registry.MustRegister(
 		m.QueueDepth,
@@ -81,6 +91,8 @@ func New(registry *prometheus.Registry) *Metrics {
 		m.TokensPerSecond,
 		m.UpstreamErrors,
 		m.CircuitState,
+		m.RetriesTotal,
+		m.RetryBudgetExhausted,
 	)
 	return m
 }
@@ -117,6 +129,14 @@ func (m *Metrics) ObserveTokensPerSecond(tps float64) {
 
 func (m *Metrics) IncUpstreamError(class string) {
 	m.UpstreamErrors.WithLabelValues(class).Inc()
+}
+
+func (m *Metrics) IncRetry() {
+	m.RetriesTotal.Inc()
+}
+
+func (m *Metrics) IncRetryBudgetExhausted() {
+	m.RetryBudgetExhausted.Inc()
 }
 
 func (m *Metrics) SetCircuitState(backend string, state health.State) {
