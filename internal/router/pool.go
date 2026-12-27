@@ -116,10 +116,67 @@ func (s *Selection) ReleaseNeutral() {
 }
 
 type Pool struct {
-	mu         sync.Mutex
-	backends   []*Backend
-	breakerCfg health.BreakerConfig
-	ewmaAlpha  float64
+	mu                 sync.Mutex
+	backends           []*Backend
+	breakerCfg         health.BreakerConfig
+	ewmaAlpha          float64
+	maxEjectionPercent int
+}
+
+func (p *Pool) SetMaxEjectionPercent(pct int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	p.maxEjectionPercent = pct
+}
+
+func (p *Pool) MaxEjectionPercent() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.maxEjectionPercent
+}
+
+func (p *Pool) ejectedCountLocked() int {
+	n := 0
+	for _, b := range p.backends {
+		if b.IsDraining() {
+			continue
+		}
+		if !b.breaker.CanAllow() {
+			n++
+		}
+	}
+	return n
+}
+
+func (p *Pool) activeTotalLocked() int {
+	n := 0
+	for _, b := range p.backends {
+		if !b.IsDraining() {
+			n++
+		}
+	}
+	return n
+}
+
+func (p *Pool) ejectionCappedLocked() bool {
+	if p.maxEjectionPercent <= 0 {
+		return false
+	}
+	total := p.activeTotalLocked()
+	if total <= 1 {
+		return false
+	}
+	maxEjected := (total * p.maxEjectionPercent) / 100
+	if maxEjected >= total {
+		maxEjected = total - 1
+	}
+	return p.ejectedCountLocked() >= maxEjected
 }
 
 func NewEmptyPool(breakerCfg health.BreakerConfig, ewmaAlpha float64) *Pool {
@@ -250,6 +307,13 @@ func (p *Pool) HasHealthy() bool {
 			return true
 		}
 	}
+	if p.maxEjectionPercent > 0 && p.activeTotalLocked() > 1 {
+		for _, b := range p.backends {
+			if !b.IsDraining() && b.IsActiveHealthy() {
+				return true
+			}
+		}
+	}
 	return false
 }
 
@@ -261,34 +325,45 @@ func (p *Pool) Pick(exclude map[string]struct{}) (*Selection, error) {
 	var bestOut int64
 	var bestEWMA time.Duration
 
-	for _, b := range p.backends {
-		if b.IsDraining() {
-			continue
-		}
-		if exclude != nil {
-			if _, skip := exclude[b.Name]; skip {
+	pickBest := func(allowOpen bool) {
+		for _, b := range p.backends {
+			if b.IsDraining() {
 				continue
 			}
+			if exclude != nil {
+				if _, skip := exclude[b.Name]; skip {
+					continue
+				}
+			}
+			if !b.IsActiveHealthy() {
+				continue
+			}
+			if !allowOpen && !b.breaker.CanAllow() {
+				continue
+			}
+			out := b.outstanding.Load()
+			ewma := b.LatencyEWMA()
+			if best == nil || out < bestOut || (out == bestOut && ewma < bestEWMA) {
+				best = b
+				bestOut = out
+				bestEWMA = ewma
+			}
 		}
-		if !b.IsActiveHealthy() {
-			continue
-		}
-		if !b.breaker.CanAllow() {
-			continue
-		}
-		out := b.outstanding.Load()
-		ewma := b.LatencyEWMA()
-		if best == nil || out < bestOut || (out == bestOut && ewma < bestEWMA) {
-			best = b
-			bestOut = out
-			bestEWMA = ewma
-		}
+	}
+
+	pickBest(false)
+	if best == nil && p.maxEjectionPercent > 0 && p.activeTotalLocked() > 1 {
+		pickBest(true)
 	}
 	if best == nil {
 		return nil, ErrNoHealthyBackend
 	}
 	allowed, isProbe := best.breaker.Allow()
 	if !allowed {
+		if p.ejectionCappedLocked() {
+			best.outstanding.Add(1)
+			return &Selection{Backend: best, IsProbe: false}, nil
+		}
 		return nil, ErrNoHealthyBackend
 	}
 	best.outstanding.Add(1)

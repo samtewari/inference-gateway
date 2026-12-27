@@ -29,11 +29,12 @@ type BackendsDNSConfig struct {
 }
 
 type HealthConfig struct {
-	CheckInterval     time.Duration `yaml:"check_interval"`
-	CheckTimeout      time.Duration `yaml:"check_timeout"`
-	FailureThreshold  int           `yaml:"failure_threshold"`
-	OpenDuration      time.Duration `yaml:"open_duration"`
-	HalfOpenMaxProbes int           `yaml:"half_open_max_probes"`
+	CheckInterval      time.Duration `yaml:"check_interval"`
+	CheckTimeout       time.Duration `yaml:"check_timeout"`
+	FailureThreshold   int           `yaml:"failure_threshold"`
+	OpenDuration       time.Duration `yaml:"open_duration"`
+	HalfOpenMaxProbes  int           `yaml:"half_open_max_probes"`
+	MaxEjectionPercent int           `yaml:"max_ejection_percent"`
 }
 
 type RetryConfig struct {
@@ -98,11 +99,12 @@ func Default() Config {
 			RetryAfter:  1 * time.Second,
 		},
 		Health: HealthConfig{
-			CheckInterval:     5 * time.Second,
-			CheckTimeout:      2 * time.Second,
-			FailureThreshold:  5,
-			OpenDuration:      10 * time.Second,
-			HalfOpenMaxProbes: 1,
+			CheckInterval:      5 * time.Second,
+			CheckTimeout:       2 * time.Second,
+			FailureThreshold:   5,
+			OpenDuration:       10 * time.Second,
+			HalfOpenMaxProbes:  1,
+			MaxEjectionPercent: 50,
 		},
 		Retry: RetryConfig{
 			MaxAttempts:      3,
@@ -343,6 +345,9 @@ func (c Config) Validate() error {
 	}
 	if c.Health.HalfOpenMaxProbes <= 0 {
 		return fmt.Errorf("health.half_open_max_probes must be positive")
+	}
+	if c.Health.MaxEjectionPercent < 0 || c.Health.MaxEjectionPercent > 100 {
+		return fmt.Errorf("health.max_ejection_percent must be in [0, 100]")
 	}
 	if c.Retry.MaxAttempts <= 0 {
 		return fmt.Errorf("retry.max_attempts must be positive")

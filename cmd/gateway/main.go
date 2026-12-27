@@ -58,6 +58,8 @@ func main() {
 		}
 	}
 
+	pool.SetMaxEjectionPercent(cfg.Health.MaxEjectionPercent)
+
 	m := metrics.New(nil)
 	buildTargets := func(backends []*router.Backend) []health.Target {
 		targets := make([]health.Target, 0, len(backends))
