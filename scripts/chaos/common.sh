@@ -12,12 +12,14 @@ run_chaos_scenario() {
   local runs="${RUNS:-5}"
   local seed="${SEED:-1}"
   local kill_delay="${KILL_DELAY:-8}"
+  local overlay="${OVERLAY:-kind}"
   local out_dir="${OUT_DIR:-docs/benchmarks/chaos-$(date -u +%Y%m%dT%H%M%SZ)-${scenario}}"
   local dry_run=0
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --dry-run) dry_run=1 ;;
+      --overlay) overlay="$2"; shift ;;
       --runs) runs="$2"; shift ;;
       --seed) seed="$2"; shift ;;
       --rps) rps="$2"; shift ;;
@@ -30,8 +32,14 @@ run_chaos_scenario() {
     shift
   done
 
+  local overlay_dir="deploy/k8s/overlays/${overlay}"
+  if [ ! -d "${overlay_dir}" ]; then
+    echo "unknown overlay: ${overlay} (${overlay_dir} not found)" >&2
+    exit 2
+  fi
+
   if [ "${dry_run}" -eq 1 ]; then
-    echo "dry-run scenario=${scenario} runs=${runs} seed=${seed} rps=${rps} duration=${duration} warmup=${warmup} out_dir=${out_dir} url=${target_url}"
+    echo "dry-run scenario=${scenario} overlay=${overlay} overlay_dir=${overlay_dir} runs=${runs} seed=${seed} rps=${rps} duration=${duration} warmup=${warmup} out_dir=${out_dir} url=${target_url}"
     return 0
   fi
 
@@ -51,6 +59,10 @@ run_chaos_scenario() {
     echo "inference-gateway deployment not found in current kubectl context" >&2
     exit 1
   fi
+
+  kubectl apply -k "${overlay_dir}" >/dev/null
+  kubectl rollout status deployment/fakebackend --timeout=120s >/dev/null
+  kubectl rollout status deployment/inference-gateway --timeout=120s >/dev/null
 
   if [ ! -x bin/loadgen ]; then
     go build -o bin/loadgen ./cmd/loadgen
@@ -115,10 +127,10 @@ run_chaos_scenario() {
     kubectl rollout status deployment/fakebackend --timeout=120s >/dev/null
     kubectl rollout status deployment/inference-gateway --timeout=120s >/dev/null
 
-    python3 - "${load_json}" "${events_file}" "${run_meta}" "${scenario}" "${run_seed}" "${gw_replicas}" "${fb_replicas}" "${config_hash}" <<'PY'
+    python3 - "${load_json}" "${events_file}" "${run_meta}" "${scenario}" "${overlay}" "${run_seed}" "${gw_replicas}" "${fb_replicas}" "${config_hash}" <<'PY'
 import json, sys
 
-load_path, events_path, out_path, scenario, seed, gw_rep, fb_rep, cfg_hash = sys.argv[1:9]
+load_path, events_path, out_path, scenario, overlay, seed, gw_rep, fb_rep, cfg_hash = sys.argv[1:10]
 with open(load_path) as f:
     report = json.load(f)
 events = []
@@ -153,10 +165,12 @@ for ev in events:
 
 out = {
     "scenario": scenario,
+    "overlay": overlay,
     "seed": int(seed),
     "timestamp": report["timestamp"],
     "topology": {
         **report.get("topology", {}),
+        "overlay": overlay,
         "gateway_replicas": int(gw_rep),
         "backend_replicas": int(fb_rep),
         "config_hash": cfg_hash,
@@ -177,11 +191,11 @@ PY
     run_files+=("${run_meta}")
   done
 
-  python3 - "${out_dir}/aggregate.json" "${scenario}" "${run_files[@]}" <<'PY'
+  python3 - "${out_dir}/aggregate.json" "${scenario}" "${overlay}" "${run_files[@]}" <<'PY'
 import json, statistics, sys
 
-out_path, scenario = sys.argv[1], sys.argv[2]
-files = sys.argv[3:]
+out_path, scenario, overlay = sys.argv[1], sys.argv[2], sys.argv[3]
+files = sys.argv[4:]
 runs = []
 for p in files:
     with open(p) as f:
@@ -201,6 +215,7 @@ err_rates = [r["error_rate"] for r in runs]
 rec_vals = [r["recovery_seconds"] for r in runs if r["recovery_seconds"] is not None]
 agg = {
     "scenario": scenario,
+    "overlay": overlay,
     "runs": len(runs),
     "error_rate": summarize(err_rates),
     "recovery_seconds": summarize(rec_vals),
