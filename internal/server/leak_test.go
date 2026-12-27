@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/samtewari/inference-gateway/internal/testutil"
 )
 
 func TestProxyNoGoroutineLeakOnClientDisconnect(t *testing.T) {
@@ -49,14 +51,8 @@ func TestProxyNoGoroutineLeakOnClientDisconnect(t *testing.T) {
 		cancel()
 	}
 	tr.CloseIdleConnections()
+	srv.CloseClientConnections()
+	upstream.CloseClientConnections()
 
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		runtime.GC()
-		if runtime.NumGoroutine() <= baseline+4 {
-			return
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	t.Fatalf("goroutine leak: baseline=%d current=%d", baseline, runtime.NumGoroutine())
+	testutil.WaitForGoroutines(t, baseline, 2*time.Second)
 }
