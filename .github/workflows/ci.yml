@@ -6,6 +6,13 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -13,18 +20,38 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.23"
+          go-version-file: go.mod
           cache: true
       - name: Check gofmt
         run: test -z "$(gofmt -l .)"
+      - name: Check go mod tidy
+        run: |
+          go mod tidy
+          git diff --exit-code go.mod go.sum
       - name: Run go vet
         run: go vet ./...
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v6
         with:
           version: v1.64.8
-      - name: Run tests with race detector
-        run: go test -race -cover ./...
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+      - name: Run tests with race, shuffle, and coverage gate
+        run: |
+          go test -race -count=1 -shuffle=on -coverprofile=coverage.out ./internal/...
+          go tool cover -func=coverage.out
+          go test -race -count=1 -shuffle=on -cover ./internal/... | awk '/^ok / {
+            pkg=$2
+            for (i=1; i<=NF; i++) {
+              if ($i=="coverage:") {
+                pct=$(i+1); sub(/%/, "", pct)
+                if (pct+0 < 80.0) {
+                  print "COVERAGE FAIL:", pkg, pct "%"
+                  fail=1
+                }
+              }
+            }
+          } END { exit fail }'
       - name: Build binaries
         run: make build
 
@@ -41,6 +68,8 @@ jobs:
           target: gateway
           push: false
           load: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
       - name: Build fakebackend image
         uses: docker/build-push-action@v6
         with:
@@ -49,6 +78,36 @@ jobs:
           target: fakebackend
           push: false
           load: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  e2e-kind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: inference-gateway
+          config: deploy/kind-config.yaml
+      - name: Build and load images
+        run: |
+          docker build --target gateway -t inference-gateway:kind -f deploy/Dockerfile .
+          docker build --target fakebackend -t inference-gateway-fakebackend:kind -f deploy/Dockerfile .
+          kind load docker-image --name inference-gateway inference-gateway:kind
+          kind load docker-image --name inference-gateway inference-gateway-fakebackend:kind
+      - name: Deploy kind overlay
+        run: |
+          kubectl apply -k deploy/k8s/overlays/kind
+          kubectl rollout status deployment/fakebackend --timeout=120s
+          kubectl rollout status deployment/inference-gateway --timeout=120s
+      - name: Streaming smoke test
+        run: |
+          curl -sf http://127.0.0.1:8080/healthz
+          curl -sf http://127.0.0.1:8080/readyz
+          curl -sfN http://127.0.0.1:8080/v1/chat/completions \
+            -H 'Content-Type: application/json' \
+            -d '{"model":"fake-model","stream":true,"messages":[{"role":"user","content":"smoke"}]}' \
+            | grep -q '\[DONE\]'
 
   fuzz:
     runs-on: ubuntu-latest
@@ -56,7 +115,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.23"
+          go-version-file: go.mod
           cache: true
       - name: Run frame decoder fuzz target
         run: go test -fuzz=FuzzDecodeFrame -fuzztime=30s ./internal/wire
