@@ -47,11 +47,12 @@ func TestHealthzReadyzMetricsAndStructuredLogs(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 
 	gw, err := New(Config{
-		Pool:    pool,
-		Limiter: lim,
-		Metrics: m,
-		Logger:  logger,
-		Retry:   router.RetryConfig{MaxAttempts: 1, BaseBackoff: time.Millisecond, MaxBackoff: time.Millisecond},
+		Pool:                  pool,
+		Limiter:               lim,
+		Metrics:               m,
+		Logger:                logger,
+		RequireHealthyBackend: true,
+		Retry:                 router.RetryConfig{MaxAttempts: 1, BaseBackoff: time.Millisecond, MaxBackoff: time.Millisecond},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

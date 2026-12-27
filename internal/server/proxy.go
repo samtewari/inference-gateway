@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/samtewari/inference-gateway/internal/health"
@@ -32,25 +33,35 @@ var hopByHopHeaders = map[string]struct{}{
 }
 
 type Config struct {
-	UpstreamURL         string
-	MaxRequestBodyBytes int64
-	RequestTimeout      time.Duration
-	RequestIDHeader     string
-	Transport           http.RoundTripper
-	Limiter             *queue.Limiter
-	Pool                *router.Pool
-	Retry               router.RetryConfig
-	Metrics             *metrics.Metrics
-	Logger              *slog.Logger
+	UpstreamURL           string
+	MaxRequestBodyBytes   int64
+	RequestTimeout        time.Duration
+	RequestIDHeader       string
+	Transport             http.RoundTripper
+	Limiter               *queue.Limiter
+	Pool                  *router.Pool
+	Retry                 router.RetryConfig
+	Metrics               *metrics.Metrics
+	Logger                *slog.Logger
+	RequireHealthyBackend bool
 }
 
 type Server struct {
-	cfg    Config
-	pool   *router.Pool
-	budget *router.RetryBudget
-	client *http.Client
-	mux    *http.ServeMux
-	logger *slog.Logger
+	cfg      Config
+	pool     *router.Pool
+	budget   *router.RetryBudget
+	client   *http.Client
+	mux      *http.ServeMux
+	logger   *slog.Logger
+	draining atomic.Bool
+}
+
+func (s *Server) SetDraining(draining bool) {
+	s.draining.Store(draining)
+}
+
+func (s *Server) IsDraining() bool {
+	return s.draining.Load()
 }
 
 func New(cfg Config) (*Server, error) {
@@ -120,7 +131,12 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleReadyz(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	if s.pool.HasHealthy() {
+	if s.draining.Load() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"status":"draining"}`))
+		return
+	}
+	if !s.cfg.RequireHealthyBackend || s.pool.HasHealthy() {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ready"}`))
 		return
