@@ -24,3 +24,10 @@ patches:
       - op: replace
         path: /spec/maxReplicas
         value: 3
+  - target:
+      kind: PodDisruptionBudget
+      name: inference-gateway
+    patch: |
+      - op: replace
+        path: /spec/minAvailable
+        value: 0
