@@ -115,6 +115,9 @@ func main() {
 	handler, err := server.New(server.Config{
 		MaxRequestBodyBytes: cfg.MaxRequestBodyBytes,
 		RequestTimeout:      cfg.RequestTimeout,
+		FirstByteTimeout:    cfg.FirstByteTimeout,
+		StreamIdleTimeout:   cfg.StreamIdleTimeout,
+		ValidateRequests:    cfg.Validation.Strict,
 		RequestIDHeader:     cfg.RequestIDHeader,
 		Limiter:             limiter,
 		Pool:                pool,
