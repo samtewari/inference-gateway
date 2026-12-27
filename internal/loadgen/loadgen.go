@@ -24,6 +24,7 @@ type Config struct {
 	Warmup         time.Duration
 	ConcurrencyCap int
 	PromptTokens   int
+	PromptText     string
 	OutputTokens   int
 	Model          string
 	Priority       string
@@ -79,19 +80,23 @@ func nextPoissonInterval(rps float64, rng *rand.Rand) time.Duration {
 	return time.Duration(secs * float64(time.Second))
 }
 
-func buildRequestBody(model string, promptTokens, outputTokens int) ([]byte, error) {
+func buildRequestBody(model, promptText string, promptTokens, outputTokens int) ([]byte, error) {
 	if model == "" {
 		model = "fake-model"
 	}
-	words := make([]string, promptTokens)
-	for i := range words {
-		words[i] = "p"
+	content := promptText
+	if content == "" {
+		words := make([]string, promptTokens)
+		for i := range words {
+			words[i] = "p"
+		}
+		content = strings.Join(words, " ")
 	}
 	payload := map[string]any{
 		"model":  model,
 		"stream": true,
 		"messages": []map[string]string{
-			{"role": "user", "content": strings.Join(words, " ")},
+			{"role": "user", "content": content},
 		},
 	}
 	if outputTokens > 0 {
@@ -120,7 +125,7 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 			},
 		}
 	}
-	body, err := buildRequestBody(cfg.Model, cfg.PromptTokens, cfg.OutputTokens)
+	body, err := buildRequestBody(cfg.Model, cfg.PromptText, cfg.PromptTokens, cfg.OutputTokens)
 	if err != nil {
 		return Report{}, err
 	}
@@ -375,6 +380,7 @@ func aggregate(cfg Config, samples []sample, sendWindow time.Duration, ts time.T
 			continue
 		}
 		r.Succeeded++
+		r.TotalContentChunks += s.tokens
 		secOK[s.second]++
 		latencies = append(latencies, s.latency)
 		secLats[s.second] = append(secLats[s.second], s.latency)
