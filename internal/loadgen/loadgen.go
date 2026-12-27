@@ -34,6 +34,7 @@ type Config struct {
 }
 
 type sample struct {
+	second     int
 	statusCode int
 	errClass   string
 	latency    time.Duration
@@ -41,6 +42,7 @@ type sample struct {
 	hasTTFT    bool
 	tokens     int
 	dropped    bool
+	delayed    bool
 }
 
 func (c Config) validate() error {
@@ -133,45 +135,62 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 	measureStart := runStart.Add(cfg.Warmup)
 	end := measureStart.Add(cfg.Duration)
 	nextAt := runStart
+	sendWindowEnd := end
 
 	for {
 		if ctx.Err() != nil {
+			sendWindowEnd = time.Now()
 			break
 		}
-		wait := time.Until(nextAt)
+		intended := nextAt
+		wait := time.Until(intended)
 		if wait > 0 {
 			timer := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
+				sendWindowEnd = time.Now()
 				goto waitAll
 			case <-timer.C:
 			}
 		}
 		now := time.Now()
-		if !now.Before(end) {
+		if !intended.Before(end) {
+			sendWindowEnd = end
 			break
 		}
-		record := !now.Before(measureStart)
-		nextAt = now.Add(nextPoissonInterval(cfg.TargetRPS, rng))
+		record := !intended.Before(measureStart)
+		secIdx := int(intended.Sub(measureStart) / time.Second)
+		if secIdx < 0 {
+			secIdx = 0
+		}
+		nextAt = intended.Add(nextPoissonInterval(cfg.TargetRPS, rng))
 
 		select {
 		case sem <- struct{}{}:
 			wg.Add(1)
-			go func(record bool) {
+			delayed := now.Sub(intended) > 5*time.Millisecond
+			go func(record bool, sec int, intendedStart time.Time, delayed bool) {
 				defer wg.Done()
 				defer func() { <-sem }()
-				s := sendOne(ctx, client, cfg, body)
+				s := sendOne(ctx, client, cfg, body, intendedStart)
+				s.second = sec
+				s.delayed = delayed
 				if record {
 					mu.Lock()
 					samples = append(samples, s)
 					mu.Unlock()
 				}
-			}(record)
+			}(record, secIdx, intended, delayed)
 		default:
 			if record {
 				mu.Lock()
-				samples = append(samples, sample{dropped: true, errClass: "concurrency_cap"})
+				samples = append(samples, sample{
+					second:   secIdx,
+					dropped:  true,
+					delayed:  true,
+					errClass: "concurrency_cap",
+				})
 				mu.Unlock()
 			}
 		}
@@ -179,14 +198,21 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 
 waitAll:
 	wg.Wait()
-	return aggregate(cfg, samples, time.Now()), nil
+	sendWindow := sendWindowEnd.Sub(measureStart)
+	if sendWindow < 0 {
+		sendWindow = 0
+	}
+	return aggregate(cfg, samples, sendWindow, time.Now()), nil
 }
 
-func sendOne(ctx context.Context, client *http.Client, cfg Config, body []byte) sample {
+func sendOne(ctx context.Context, client *http.Client, cfg Config, body []byte, intendedStart time.Time) sample {
 	reqCtx, cancel := context.WithTimeout(ctx, cfg.RequestTimeout)
 	defer cancel()
 
-	start := time.Now()
+	start := intendedStart
+	if start.IsZero() {
+		start = time.Now()
+	}
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, cfg.TargetURL, bytes.NewReader(body))
 	if err != nil {
 		return sample{errClass: "request_build", latency: time.Since(start)}
@@ -270,48 +296,88 @@ func hasDeltaContent(payload string) bool {
 	return false
 }
 
-func aggregate(cfg Config, samples []sample, ts time.Time) Report {
+func aggregate(cfg Config, samples []sample, sendWindow time.Duration, ts time.Time) Report {
+	windowSecs := sendWindow.Seconds()
+	if windowSecs <= 0 {
+		windowSecs = cfg.Duration.Seconds()
+	}
 	r := Report{
-		Timestamp:       ts.UTC(),
-		TargetURL:       cfg.TargetURL,
-		Topology:        cfg.Topology,
-		TargetRPS:       cfg.TargetRPS,
-		DurationSeconds: cfg.Duration.Seconds(),
-		WarmupSeconds:   cfg.Warmup.Seconds(),
-		ConcurrencyCap:  cfg.ConcurrencyCap,
-		PromptTokens:    cfg.PromptTokens,
-		OutputTokens:    cfg.OutputTokens,
-		TotalRequests:   len(samples),
-		ErrorByStatus:   make(map[string]int),
-		ErrorRateByStat: make(map[string]float64),
-		Machine:         CollectMachineSpecs(),
+		SchemaVersion:     2,
+		Seed:              cfg.Seed,
+		Timestamp:         ts.UTC(),
+		TargetURL:         cfg.TargetURL,
+		Topology:          cfg.Topology,
+		TargetRPS:         cfg.TargetRPS,
+		DurationSeconds:   cfg.Duration.Seconds(),
+		SendWindowSeconds: windowSecs,
+		WarmupSeconds:     cfg.Warmup.Seconds(),
+		ConcurrencyCap:    cfg.ConcurrencyCap,
+		PromptTokens:      cfg.PromptTokens,
+		OutputTokens:      cfg.OutputTokens,
+		TotalRequests:     len(samples),
+		ErrorByStatus:     make(map[string]int),
+		ErrorRateByStat:   make(map[string]float64),
+		Machine:           CollectMachineSpecs(),
 	}
 
 	var latencies []time.Duration
+	var failedLatencies []time.Duration
 	var ttfts []time.Duration
 	var tpsSum float64
 	var tpsCount int
+	maxSec := -1
+	secSent := make(map[int]int)
+	secOK := make(map[int]int)
+	secErrs := make(map[int]map[string]int)
+	secLats := make(map[int][]time.Duration)
 
 	for _, s := range samples {
+		if s.second > maxSec {
+			maxSec = s.second
+		}
+		secSent[s.second]++
+		if s.delayed {
+			r.DelayedByCap++
+		}
 		if s.dropped {
 			r.Dropped++
 			r.Failed++
 			r.ErrorByStatus[s.errClass]++
+			if secErrs[s.second] == nil {
+				secErrs[s.second] = make(map[string]int)
+			}
+			secErrs[s.second][s.errClass]++
 			continue
 		}
 		if s.errClass != "" {
 			r.Failed++
 			r.ErrorByStatus[s.errClass]++
+			if s.latency > 0 {
+				failedLatencies = append(failedLatencies, s.latency)
+			}
+			if secErrs[s.second] == nil {
+				secErrs[s.second] = make(map[string]int)
+			}
+			secErrs[s.second][s.errClass]++
 			continue
 		}
 		if s.statusCode != http.StatusOK {
 			r.Failed++
 			key := strconv.Itoa(s.statusCode)
 			r.ErrorByStatus[key]++
+			if s.latency > 0 {
+				failedLatencies = append(failedLatencies, s.latency)
+			}
+			if secErrs[s.second] == nil {
+				secErrs[s.second] = make(map[string]int)
+			}
+			secErrs[s.second][key]++
 			continue
 		}
 		r.Succeeded++
+		secOK[s.second]++
 		latencies = append(latencies, s.latency)
+		secLats[s.second] = append(secLats[s.second], s.latency)
 		if s.hasTTFT {
 			ttfts = append(ttfts, s.ttft)
 		}
@@ -321,8 +387,8 @@ func aggregate(cfg Config, samples []sample, ts time.Time) Report {
 		}
 	}
 
-	if r.DurationSeconds > 0 {
-		r.AchievedRPS = float64(r.Succeeded) / r.DurationSeconds
+	if r.SendWindowSeconds > 0 {
+		r.AchievedRPS = float64(r.Succeeded) / r.SendWindowSeconds
 	}
 	if r.TotalRequests > 0 {
 		r.ErrorRate = float64(r.Failed) / float64(r.TotalRequests)
@@ -334,10 +400,31 @@ func aggregate(cfg Config, samples []sample, ts time.Time) Report {
 	r.LatencyP90MS = percentileMS(latencies, 90)
 	r.LatencyP95MS = percentileMS(latencies, 95)
 	r.LatencyP99MS = percentileMS(latencies, 99)
+	r.FailedLatencyP50MS = percentileMS(failedLatencies, 50)
+	r.FailedLatencyP90MS = percentileMS(failedLatencies, 90)
+	r.FailedLatencyP95MS = percentileMS(failedLatencies, 95)
+	r.FailedLatencyP99MS = percentileMS(failedLatencies, 99)
 	r.TTFTP50MS = percentileMS(ttfts, 50)
 	r.TTFTP99MS = percentileMS(ttfts, 99)
 	if tpsCount > 0 {
 		r.MeanTokensPerS = tpsSum / float64(tpsCount)
+	}
+	if maxSec >= 0 {
+		r.TimeSeries = make([]SecondBucket, 0, maxSec+1)
+		for sec := 0; sec <= maxSec; sec++ {
+			errs := secErrs[sec]
+			if errs == nil {
+				errs = make(map[string]int)
+			}
+			r.TimeSeries = append(r.TimeSeries, SecondBucket{
+				Second:         sec,
+				Sent:           secSent[sec],
+				OK:             secOK[sec],
+				ErrorsByStatus: errs,
+				P50MS:          percentileMS(secLats[sec], 50),
+				P99MS:          percentileMS(secLats[sec], 99),
+			})
+		}
 	}
 	return r
 }
