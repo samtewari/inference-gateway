@@ -2,9 +2,12 @@ package metrics
 
 import (
 	"net/http"
+	"runtime"
+	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/samtewari/inference-gateway/internal/health"
@@ -23,6 +26,12 @@ type Metrics struct {
 	CircuitState         *prometheus.GaugeVec
 	RetriesTotal         prometheus.Counter
 	RetryBudgetExhausted prometheus.Counter
+	BackendInFlight      *prometheus.GaugeVec
+	BackendRequests      *prometheus.CounterVec
+	BackendLatency       *prometheus.HistogramVec
+	EjectionsTotal       *prometheus.CounterVec
+	QueueRejections      *prometheus.CounterVec
+	BuildInfo            *prometheus.GaugeVec
 }
 
 func New(registry *prometheus.Registry) *Metrics {
@@ -80,8 +89,36 @@ func New(registry *prometheus.Registry) *Metrics {
 			Name: "inference_gateway_retry_budget_exhausted_total",
 			Help: "Total number of retries skipped due to exhausted retry budget.",
 		}),
+		BackendInFlight: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "inference_gateway_backend_in_flight",
+			Help: "Current in-flight requests per backend.",
+		}, []string{"backend"}),
+		BackendRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "inference_gateway_backend_requests_total",
+			Help: "Total backend requests by backend and status.",
+		}, []string{"backend", "status"}),
+		BackendLatency: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "inference_gateway_backend_latency_seconds",
+			Help:    "Backend request latency distribution.",
+			Buckets: []float64{0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60},
+		}, []string{"backend"}),
+		EjectionsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "inference_gateway_ejections_total",
+			Help: "Total circuit-breaker ejections per backend.",
+		}, []string{"backend"}),
+		QueueRejections: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "inference_gateway_queue_rejections_total",
+			Help: "Total admission queue rejections by reason.",
+		}, []string{"reason"}),
+		BuildInfo: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "inference_gateway_build_info",
+			Help: "Gateway build metadata.",
+		}, []string{"go_version"}),
 	}
+	m.BuildInfo.WithLabelValues(runtime.Version()).Set(1)
 	registry.MustRegister(
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.QueueDepth,
 		m.InFlight,
 		m.QueueWait,
@@ -93,6 +130,12 @@ func New(registry *prometheus.Registry) *Metrics {
 		m.CircuitState,
 		m.RetriesTotal,
 		m.RetryBudgetExhausted,
+		m.BackendInFlight,
+		m.BackendRequests,
+		m.BackendLatency,
+		m.EjectionsTotal,
+		m.QueueRejections,
+		m.BuildInfo,
 	)
 	return m
 }
@@ -137,6 +180,25 @@ func (m *Metrics) IncRetry() {
 
 func (m *Metrics) IncRetryBudgetExhausted() {
 	m.RetryBudgetExhausted.Inc()
+}
+
+func (m *Metrics) SetBackendInFlight(backend string, n int64) {
+	m.BackendInFlight.WithLabelValues(backend).Set(float64(n))
+}
+
+func (m *Metrics) ObserveBackendRequest(backend string, status int, d time.Duration) {
+	m.BackendRequests.WithLabelValues(backend, strconv.Itoa(status)).Inc()
+	if d >= 0 {
+		m.BackendLatency.WithLabelValues(backend).Observe(d.Seconds())
+	}
+}
+
+func (m *Metrics) IncEjection(backend string) {
+	m.EjectionsTotal.WithLabelValues(backend).Inc()
+}
+
+func (m *Metrics) IncQueueRejection(reason string) {
+	m.QueueRejections.WithLabelValues(reason).Inc()
 }
 
 func (m *Metrics) SetCircuitState(backend string, state health.State) {
