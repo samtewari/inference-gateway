@@ -1,0 +1,50 @@
+services:
+  fakebackend-1:
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile
+      target: fakebackend
+    command: ["-addr=:9000", "-ttft=20ms", "-inter-token=10ms", "-tokens=12", "-model=fake-model"]
+
+  fakebackend-2:
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile
+      target: fakebackend
+    command: ["-addr=:9000", "-ttft=40ms", "-inter-token=15ms", "-tokens=12", "-model=fake-model"]
+
+  gateway:
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile
+      target: gateway
+    command: ["-config=/etc/gateway/config.yaml"]
+    ports:
+      - "8080:8080"
+      - "9091:9091"
+    volumes:
+      - ./gateway.yaml:/etc/gateway/config.yaml:ro
+    depends_on:
+      - fakebackend-1
+      - fakebackend-2
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - gateway
+
+  grafana:
+    image: grafana/grafana:11.2.2
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
