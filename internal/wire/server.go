@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,7 +30,7 @@ type Server struct {
 	logger  *slog.Logger
 
 	mu     sync.Mutex
-	conns  map[net.Conn]struct{}
+	conns  map[net.Conn]*atomic.Bool
 	closed bool
 	wg     sync.WaitGroup
 }
@@ -61,7 +62,7 @@ func NewServer(cfg ServerConfig, handler Handler) *Server {
 		cfg:     cfg,
 		handler: handler,
 		logger:  logger,
-		conns:   make(map[net.Conn]struct{}),
+		conns:   make(map[net.Conn]*atomic.Bool),
 	}
 }
 
@@ -74,7 +75,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		select {
 		case <-ctx.Done():
 			_ = ln.Close()
-			s.closeAllConns()
+			s.beginDrain()
 		case <-stopDone:
 		}
 	}()
@@ -93,27 +94,29 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			_ = tc.SetKeepAlive(true)
 			_ = tc.SetKeepAlivePeriod(s.cfg.KeepAlivePeriod)
 		}
-		if !s.trackConn(conn) {
+		inRequest := s.trackConn(conn)
+		if inRequest == nil {
 			_ = conn.Close()
 			return nil
 		}
 		s.wg.Add(1)
-		go func(c net.Conn) {
+		go func(c net.Conn, active *atomic.Bool) {
 			defer s.wg.Done()
 			defer s.untrackConn(c)
-			s.handleConn(ctx, c)
-		}(conn)
+			s.handleConn(c, active)
+		}(conn, inRequest)
 	}
 }
 
-func (s *Server) trackConn(c net.Conn) bool {
+func (s *Server) trackConn(c net.Conn) *atomic.Bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return false
+		return nil
 	}
-	s.conns[c] = struct{}{}
-	return true
+	active := &atomic.Bool{}
+	s.conns[c] = active
+	return active
 }
 
 func (s *Server) untrackConn(c net.Conn) {
@@ -123,21 +126,33 @@ func (s *Server) untrackConn(c net.Conn) {
 	_ = c.Close()
 }
 
-func (s *Server) closeAllConns() {
+func (s *Server) beginDrain() {
 	s.mu.Lock()
 	s.closed = true
-	for c := range s.conns {
-		_ = c.Close()
+	for c, active := range s.conns {
+		if !active.Load() {
+			_ = c.Close()
+		}
 	}
 	s.mu.Unlock()
 }
 
-func (s *Server) handleConn(parentCtx context.Context, conn net.Conn) {
-	connCtx, cancelConn := context.WithCancel(parentCtx)
+func (s *Server) isDraining() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+func (s *Server) handleConn(conn net.Conn, active *atomic.Bool) {
+	connCtx, cancelConn := context.WithCancel(context.Background())
 	defer cancelConn()
 
 	writeCh := make(chan Frame, s.cfg.WriteBufferSize)
 	writerDone := make(chan struct{})
+	var closeOnce sync.Once
+	closeWriteCh := func() {
+		closeOnce.Do(func() { close(writeCh) })
+	}
 
 	go func() {
 		defer close(writerDone)
@@ -166,8 +181,9 @@ func (s *Server) handleConn(parentCtx context.Context, conn net.Conn) {
 	}()
 
 	defer func() {
-		cancelConn()
+		closeWriteCh()
 		<-writerDone
+		cancelConn()
 	}()
 
 	enqueue := func(f Frame) error {
@@ -185,14 +201,14 @@ func (s *Server) handleConn(parentCtx context.Context, conn net.Conn) {
 	}
 
 	for {
-		if connCtx.Err() != nil {
+		if connCtx.Err() != nil || s.isDraining() {
 			return
 		}
 		frame, err := s.readFrameWithDeadlines(conn)
 		if err != nil {
 			if errors.Is(err, ErrFrameTooLarge) || errors.Is(err, ErrUnknownType) {
 				_ = enqueue(Frame{Type: TypeError, Payload: []byte(err.Error())})
-				close(writeCh)
+				closeWriteCh()
 				<-writerDone
 				if tc, ok := conn.(*net.TCPConn); ok {
 					_ = tc.CloseWrite()
@@ -209,9 +225,11 @@ func (s *Server) handleConn(parentCtx context.Context, conn net.Conn) {
 				return
 			}
 		case TypeRequest:
+			active.Store(true)
 			err := s.handler(connCtx, frame.Payload, func(out Frame) error {
 				return enqueue(out)
 			})
+			active.Store(false)
 			if err != nil {
 				if connCtx.Err() != nil {
 					return
@@ -219,9 +237,15 @@ func (s *Server) handleConn(parentCtx context.Context, conn net.Conn) {
 				if sendErr := enqueue(Frame{Type: TypeError, Payload: []byte(err.Error())}); sendErr != nil {
 					return
 				}
+				if s.isDraining() {
+					return
+				}
 				continue
 			}
 			if err := enqueue(Frame{Type: TypeEnd}); err != nil {
+				return
+			}
+			if s.isDraining() {
 				return
 			}
 		default:
