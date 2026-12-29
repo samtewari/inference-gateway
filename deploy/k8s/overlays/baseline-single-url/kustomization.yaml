@@ -36,11 +36,14 @@ patches:
             failure_threshold: 3
             open_duration: 10s
             half_open_max_probes: 1
-            max_ejection_percent: 0
+            max_ejection_percent: 100
           retry:
             max_attempts: 3
             base_backoff: 50ms
             max_backoff: 1s
+            budget_ratio: 1.0
+            budget_window: 10s
+            budget_min_retries: 1000000
           readiness:
             require_healthy_backend: true
           validation:
