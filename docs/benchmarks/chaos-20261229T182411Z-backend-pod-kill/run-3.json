@@ -1,0 +1,294 @@
+{
+  "schema_version": 2,
+  "seed": 3,
+  "timestamp": "2026-12-29T18:26:01.207907479Z",
+  "target_url": "http://127.0.0.1:8080/v1/chat/completions",
+  "topology": {
+    "target_process": "gateway",
+    "gateway_addr": "127.0.0.1:8080",
+    "backend_addrs": [
+      "fakebackend:9000"
+    ],
+    "config_hash": "a4322053ea6a12da57b4a8b12fa2e797f030917d728bd87e29299a74e641e6a6"
+  },
+  "target_rps": 10,
+  "duration_seconds": 30,
+  "send_window_seconds": 30,
+  "warmup_seconds": 3,
+  "concurrency_cap": 64,
+  "prompt_tokens": 32,
+  "output_tokens": 16,
+  "achieved_rps": 9.366666666666667,
+  "total_requests": 281,
+  "succeeded": 281,
+  "failed": 0,
+  "dropped": 0,
+  "delayed_by_cap": 0,
+  "error_rate": 0,
+  "error_by_status": {},
+  "error_rate_by_status": {},
+  "latency_p50_ms": 182.989096,
+  "latency_p90_ms": 185.37496,
+  "latency_p95_ms": 186.945678,
+  "latency_p99_ms": 189.594391,
+  "failed_latency_p50_ms": 0,
+  "failed_latency_p90_ms": 0,
+  "failed_latency_p95_ms": 0,
+  "failed_latency_p99_ms": 0,
+  "ttft_p50_ms": 23.328974,
+  "ttft_p99_ms": 27.325418,
+  "total_content_chunks": 4491,
+  "mean_tokens_per_sec": 87.25741457784412,
+  "time_series": [
+    {
+      "second": 0,
+      "sent": 7,
+      "ok": 7,
+      "errors_by_status": {},
+      "p50_ms": 181.769709,
+      "p99_ms": 182.777817
+    },
+    {
+      "second": 1,
+      "sent": 8,
+      "ok": 8,
+      "errors_by_status": {},
+      "p50_ms": 182.170284,
+      "p99_ms": 183.780383
+    },
+    {
+      "second": 2,
+      "sent": 11,
+      "ok": 11,
+      "errors_by_status": {},
+      "p50_ms": 182.34859,
+      "p99_ms": 184.124976
+    },
+    {
+      "second": 3,
+      "sent": 7,
+      "ok": 7,
+      "errors_by_status": {},
+      "p50_ms": 182.40525,
+      "p99_ms": 183.495268
+    },
+    {
+      "second": 4,
+      "sent": 7,
+      "ok": 7,
+      "errors_by_status": {},
+      "p50_ms": 182.577455,
+      "p99_ms": 185.575983
+    },
+    {
+      "second": 5,
+      "sent": 14,
+      "ok": 14,
+      "errors_by_status": {},
+      "p50_ms": 184.979688,
+      "p99_ms": 200.698086
+    },
+    {
+      "second": 6,
+      "sent": 7,
+      "ok": 7,
+      "errors_by_status": {},
+      "p50_ms": 184.447553,
+      "p99_ms": 185.275514
+    },
+    {
+      "second": 7,
+      "sent": 12,
+      "ok": 12,
+      "errors_by_status": {},
+      "p50_ms": 185.931829,
+      "p99_ms": 187.676157
+    },
+    {
+      "second": 8,
+      "sent": 8,
+      "ok": 8,
+      "errors_by_status": {},
+      "p50_ms": 183.064499,
+      "p99_ms": 184.797789
+    },
+    {
+      "second": 9,
+      "sent": 7,
+      "ok": 7,
+      "errors_by_status": {},
+      "p50_ms": 183.636962,
+      "p99_ms": 185.37496
+    },
+    {
+      "second": 10,
+      "sent": 8,
+      "ok": 8,
+      "errors_by_status": {},
+      "p50_ms": 183.203316,
+      "p99_ms": 186.945678
+    },
+    {
+      "second": 11,
+      "sent": 11,
+      "ok": 11,
+      "errors_by_status": {},
+      "p50_ms": 184.377137,
+      "p99_ms": 187.751344
+    },
+    {
+      "second": 12,
+      "sent": 10,
+      "ok": 10,
+      "errors_by_status": {},
+      "p50_ms": 182.523013,
+      "p99_ms": 185.357507
+    },
+    {
+      "second": 13,
+      "sent": 9,
+      "ok": 9,
+      "errors_by_status": {},
+      "p50_ms": 182.597896,
+      "p99_ms": 184.164821
+    },
+    {
+      "second": 14,
+      "sent": 10,
+      "ok": 10,
+      "errors_by_status": {},
+      "p50_ms": 183.967337,
+      "p99_ms": 185.948444
+    },
+    {
+      "second": 15,
+      "sent": 10,
+      "ok": 10,
+      "errors_by_status": {},
+      "p50_ms": 181.721213,
+      "p99_ms": 185.704979
+    },
+    {
+      "second": 16,
+      "sent": 11,
+      "ok": 11,
+      "errors_by_status": {},
+      "p50_ms": 183.099,
+      "p99_ms": 184.530248
+    },
+    {
+      "second": 17,
+      "sent": 6,
+      "ok": 6,
+      "errors_by_status": {},
+      "p50_ms": 181.827841,
+      "p99_ms": 184.238088
+    },
+    {
+      "second": 18,
+      "sent": 6,
+      "ok": 6,
+      "errors_by_status": {},
+      "p50_ms": 182.835179,
+      "p99_ms": 183.837349
+    },
+    {
+      "second": 19,
+      "sent": 12,
+      "ok": 12,
+      "errors_by_status": {},
+      "p50_ms": 182.999861,
+      "p99_ms": 184.374857
+    },
+    {
+      "second": 20,
+      "sent": 7,
+      "ok": 7,
+      "errors_by_status": {},
+      "p50_ms": 182.825046,
+      "p99_ms": 185.855046
+    },
+    {
+      "second": 21,
+      "sent": 8,
+      "ok": 8,
+      "errors_by_status": {},
+      "p50_ms": 183.779076,
+      "p99_ms": 184.792052
+    },
+    {
+      "second": 22,
+      "sent": 9,
+      "ok": 9,
+      "errors_by_status": {},
+      "p50_ms": 182.772604,
+      "p99_ms": 184.184625
+    },
+    {
+      "second": 23,
+      "sent": 11,
+      "ok": 11,
+      "errors_by_status": {},
+      "p50_ms": 182.089527,
+      "p99_ms": 184.522519
+    },
+    {
+      "second": 24,
+      "sent": 8,
+      "ok": 8,
+      "errors_by_status": {},
+      "p50_ms": 181.850132,
+      "p99_ms": 188.217297
+    },
+    {
+      "second": 25,
+      "sent": 12,
+      "ok": 12,
+      "errors_by_status": {},
+      "p50_ms": 182.728021,
+      "p99_ms": 184.496934
+    },
+    {
+      "second": 26,
+      "sent": 12,
+      "ok": 12,
+      "errors_by_status": {},
+      "p50_ms": 182.696369,
+      "p99_ms": 185.356745
+    },
+    {
+      "second": 27,
+      "sent": 11,
+      "ok": 11,
+      "errors_by_status": {},
+      "p50_ms": 182.824349,
+      "p99_ms": 185.341506
+    },
+    {
+      "second": 28,
+      "sent": 8,
+      "ok": 8,
+      "errors_by_status": {},
+      "p50_ms": 182.964306,
+      "p99_ms": 184.068724
+    },
+    {
+      "second": 29,
+      "sent": 14,
+      "ok": 14,
+      "errors_by_status": {},
+      "p50_ms": 183.29448,
+      "p99_ms": 187.60697
+    }
+  ],
+  "machine": {
+    "os": "linux",
+    "arch": "amd64",
+    "go_version": "go1.23.4",
+    "num_cpu": 16,
+    "hostname": "Sam",
+    "cpu_model": "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics",
+    "mem_total_kb": "7772344 kB",
+    "kernel": "6.6.87.2-microsoft-standard-WSL2"
+  }
+}
