@@ -1,8 +1,8 @@
 module github.com/samtewari/inference-gateway
 
-go 1.23
+go 1.27
 
-toolchain go1.23.4
+toolchain go1.27.5
 
 require (
 	github.com/prometheus/client_golang v1.12.1
