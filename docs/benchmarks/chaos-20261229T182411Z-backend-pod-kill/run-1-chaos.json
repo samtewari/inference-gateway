@@ -1,0 +1,45 @@
+{
+  "scenario": "backend-pod-kill",
+  "overlay": "kind",
+  "seed": 1,
+  "timestamp": "2026-12-29T18:24:53.676402289Z",
+  "topology": {
+    "target_process": "gateway",
+    "gateway_addr": "127.0.0.1:8080",
+    "backend_addrs": [
+      "fakebackend:9000"
+    ],
+    "config_hash": "a4322053ea6a12da57b4a8b12fa2e797f030917d728bd87e29299a74e641e6a6",
+    "overlay": "kind",
+    "gateway_replicas": 2,
+    "backend_replicas": 2
+  },
+  "machine": {
+    "os": "linux",
+    "arch": "amd64",
+    "go_version": "go1.23.4",
+    "num_cpu": 16,
+    "hostname": "Sam",
+    "cpu_model": "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics",
+    "mem_total_kb": "7772344 kB",
+    "kernel": "6.6.87.2-microsoft-standard-WSL2"
+  },
+  "events": [
+    {
+      "timestamp": "2026-12-29T18:24:22Z",
+      "offset_seconds": 8,
+      "action": "delete_pod",
+      "target": "fakebackend-75dc7f88cd-ljzp6"
+    }
+  ],
+  "recovery_seconds_per_event": [
+    4
+  ],
+  "recovery_seconds": 4,
+  "error_rate": 0.0036231884057971015,
+  "error_by_status": {
+    "504": 1
+  },
+  "achieved_rps": 9.166666666666666,
+  "loadgen_report": "docs/benchmarks/chaos-20261229T182411Z-backend-pod-kill/run-1.json"
+}
