@@ -33,9 +33,9 @@ jobs:
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: latest
+          version: v2.16.0
       - name: Run govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: Run tests with race, shuffle, and coverage gate
         run: |
           go test -race -count=1 -shuffle=on -coverprofile=coverage.out ./internal/...
@@ -102,9 +102,9 @@ jobs:
           kubectl rollout status deployment/inference-gateway --timeout=120s
       - name: Streaming smoke test
         run: |
-          curl -sf http://127.0.0.1:8080/healthz
-          curl -sf http://127.0.0.1:8080/readyz
-          curl -sfN http://127.0.0.1:8080/v1/chat/completions \
+          curl -sf --retry 10 --retry-delay 2 --retry-all-errors http://127.0.0.1:8080/healthz
+          curl -sf --retry 10 --retry-delay 2 --retry-all-errors http://127.0.0.1:8080/readyz
+          curl -sfN --retry 10 --retry-delay 2 --retry-all-errors http://127.0.0.1:8080/v1/chat/completions \
             -H 'Content-Type: application/json' \
             -d '{"model":"fake-model","stream":true,"messages":[{"role":"user","content":"smoke"}]}' \
             | grep -q '\[DONE\]'
