@@ -1,0 +1,4 @@
+{"timestamp":"2027-01-01T19:12:39Z","offset_seconds":8,"action":"delete_pod","target":"fakebackend-75dc7f88cd-9msxj"}
+{"timestamp":"2027-01-01T19:12:45Z","offset_seconds":14,"action":"delete_pod","target":"fakebackend-75dc7f88cd-9qvsj"}
+{"timestamp":"2027-01-01T19:12:50Z","offset_seconds":19,"action":"delete_pod","target":"fakebackend-75dc7f88cd-98g6w"}
+{"timestamp":"2027-01-01T19:12:56Z","offset_seconds":25,"action":"delete_pod","target":"fakebackend-75dc7f88cd-b7mf2"}

@@ -1,0 +1,36 @@
+{
+  "scenario": "backend-pod-kill",
+  "overlay": "kind",
+  "runs": 5,
+  "error_rate": {
+    "mean": 0.026062766593235254,
+    "min": 0.006329113924050633,
+    "max": 0.059233449477351915,
+    "values": [
+      0.028985507246376812,
+      0.025089605734767026,
+      0.010676156583629894,
+      0.059233449477351915,
+      0.006329113924050633
+    ]
+  },
+  "recovery_seconds": {
+    "mean": 4.0,
+    "min": 4,
+    "max": 4,
+    "values": [
+      4,
+      4,
+      4,
+      4,
+      4
+    ]
+  },
+  "per_run_files": [
+    "docs/benchmarks/chaos-20270101T191215Z-backend-pod-kill/run-1-chaos.json",
+    "docs/benchmarks/chaos-20270101T191215Z-backend-pod-kill/run-2-chaos.json",
+    "docs/benchmarks/chaos-20270101T191215Z-backend-pod-kill/run-3-chaos.json",
+    "docs/benchmarks/chaos-20270101T191215Z-backend-pod-kill/run-4-chaos.json",
+    "docs/benchmarks/chaos-20270101T191215Z-backend-pod-kill/run-5-chaos.json"
+  ]
+}
