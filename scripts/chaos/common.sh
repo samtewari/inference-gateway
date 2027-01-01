@@ -12,6 +12,8 @@ run_chaos_scenario() {
   local runs="${RUNS:-5}"
   local seed="${SEED:-1}"
   local kill_delay="${KILL_DELAY:-8}"
+  local kills="${KILLS:-1}"
+  local kill_interval="${KILL_INTERVAL:-5}"
   local overlay="${OVERLAY:-kind}"
   local out_dir="${OUT_DIR:-docs/benchmarks/chaos-$(date -u +%Y%m%dT%H%M%SZ)-${scenario}}"
   local dry_run=0
@@ -22,6 +24,8 @@ run_chaos_scenario() {
       --overlay) overlay="$2"; shift ;;
       --runs) runs="$2"; shift ;;
       --seed) seed="$2"; shift ;;
+      --kills) kills="$2"; shift ;;
+      --kill-interval) kill_interval="$2"; shift ;;
       --rps) rps="$2"; shift ;;
       --duration) duration="$2"; shift ;;
       --warmup) warmup="$2"; shift ;;
@@ -39,7 +43,7 @@ run_chaos_scenario() {
   fi
 
   if [ "${dry_run}" -eq 1 ]; then
-    echo "dry-run scenario=${scenario} overlay=${overlay} overlay_dir=${overlay_dir} runs=${runs} seed=${seed} rps=${rps} duration=${duration} warmup=${warmup} out_dir=${out_dir} url=${target_url}"
+    echo "dry-run scenario=${scenario} overlay=${overlay} overlay_dir=${overlay_dir} runs=${runs} seed=${seed} kills=${kills} kill_interval=${kill_interval} rps=${rps} duration=${duration} warmup=${warmup} out_dir=${out_dir} url=${target_url}"
     return 0
   fi
 
@@ -60,7 +64,9 @@ run_chaos_scenario() {
     exit 1
   fi
 
+  kubectl delete service fakebackend --ignore-not-found >/dev/null
   kubectl apply -k "${overlay_dir}" >/dev/null
+  kubectl rollout restart deployment/inference-gateway >/dev/null
   kubectl rollout status deployment/fakebackend --timeout=120s >/dev/null
   kubectl rollout status deployment/inference-gateway --timeout=120s >/dev/null
 
@@ -113,14 +119,23 @@ run_chaos_scenario() {
       if [ "${scenario}" = "gateway-pod-kill" ]; then
         selector="app=inference-gateway"
       fi
-      local pods victim
-      pods="$(kubectl get pods -l "${selector}" --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}')"
-      victim="$(python3 -c 'import random,sys; ps=sys.argv[2].split(); print(random.Random(int(sys.argv[1])).choice(ps) if ps else "")' "${run_seed}" "${pods}")"
-      if [ -n "${victim}" ]; then
-        echo "${event_ts} killing ${victim} (${selector}, offset=${offset_s}s)"
-        kubectl delete pod "${victim}" --wait=false >/dev/null
-        echo "{\"timestamp\":\"${event_ts}\",\"offset_seconds\":${offset_s},\"action\":\"delete_pod\",\"target\":\"${victim}\"}" >> "${events_file}"
-      fi
+      for kill_idx in $(seq 1 "${kills}"); do
+        if [ "${kill_idx}" -gt 1 ]; then
+          sleep "${kill_interval}"
+        fi
+        event_epoch="$(date +%s)"
+        event_ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        offset_s=$(( event_epoch - start_epoch ))
+        local kill_seed=$(( run_seed + kill_idx - 1 ))
+        local pods victim
+        pods="$(kubectl get pods -l "${selector}" --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}')"
+        victim="$(python3 -c 'import random,sys; ps=sys.argv[2].split(); print(random.Random(int(sys.argv[1])).choice(ps) if ps else "")' "${kill_seed}" "${pods}")"
+        if [ -n "${victim}" ]; then
+          echo "${event_ts} killing ${victim} (${selector}, kill=${kill_idx}/${kills}, offset=${offset_s}s)"
+          kubectl delete pod "${victim}" --wait=false >/dev/null
+          echo "{\"timestamp\":\"${event_ts}\",\"offset_seconds\":${offset_s},\"action\":\"delete_pod\",\"target\":\"${victim}\"}" >> "${events_file}"
+        fi
+      done
     fi
 
     wait "${load_pid}"
