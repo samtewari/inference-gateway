@@ -1,0 +1,67 @@
+{
+  "scenario": "backend-pod-kill",
+  "overlay": "baseline-single-url",
+  "seed": 5,
+  "timestamp": "2027-01-01T19:12:14.683311541Z",
+  "topology": {
+    "target_process": "gateway",
+    "gateway_addr": "127.0.0.1:8080",
+    "backend_addrs": [
+      "fakebackend:9000"
+    ],
+    "config_hash": "12b0ef49ae67b0e3fb71689a06c1278e8f8df818bc2fc582a712552abfd5f836",
+    "overlay": "baseline-single-url",
+    "gateway_replicas": 2,
+    "backend_replicas": 2
+  },
+  "machine": {
+    "os": "linux",
+    "arch": "amd64",
+    "go_version": "go1.23.4",
+    "num_cpu": 16,
+    "hostname": "Sam",
+    "cpu_model": "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics",
+    "mem_total_kb": "7772344 kB",
+    "kernel": "6.6.87.2-microsoft-standard-WSL2"
+  },
+  "events": [
+    {
+      "timestamp": "2027-01-01T19:11:49Z",
+      "offset_seconds": 8,
+      "action": "delete_pod",
+      "target": "fakebackend-75dc7f88cd-hptgf"
+    },
+    {
+      "timestamp": "2027-01-01T19:11:55Z",
+      "offset_seconds": 14,
+      "action": "delete_pod",
+      "target": "fakebackend-75dc7f88cd-2f2d7"
+    },
+    {
+      "timestamp": "2027-01-01T19:12:00Z",
+      "offset_seconds": 19,
+      "action": "delete_pod",
+      "target": "fakebackend-75dc7f88cd-vz7z9"
+    },
+    {
+      "timestamp": "2027-01-01T19:12:06Z",
+      "offset_seconds": 25,
+      "action": "delete_pod",
+      "target": "fakebackend-75dc7f88cd-7lmkp"
+    }
+  ],
+  "recovery_seconds_per_event": [
+    2,
+    13,
+    8,
+    2
+  ],
+  "recovery_seconds": 13,
+  "error_rate": 0.22468354430379747,
+  "error_by_status": {
+    "502": 1,
+    "503": 70
+  },
+  "achieved_rps": 8.166666666666666,
+  "loadgen_report": "docs/benchmarks/chaos-20270101T190905Z-backend-pod-kill/run-5.json"
+}
